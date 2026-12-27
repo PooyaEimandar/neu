@@ -1,0 +1,120 @@
+name: CD
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'Release stable from nightly' || 'Deploy nightly' }}
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Pages replaces the entire site. Serialize both channels, including manual releases.
+concurrency:
+  group: neu-pages
+  queue: max
+
+permissions: {}
+
+jobs:
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      version: ${{ steps.stage.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Download the successful CI build
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v8
+        with:
+          name: game
+          path: build/game
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+      - name: Update nightly or promote the verified nightly to stable
+        id: stage
+        env:
+          SOURCE_RUN: ${{ github.event.workflow_run.id || github.run_id }}
+        run: |
+          previous=$(git ls-remote --heads origin refs/heads/neu-pages)
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags --depth=1 origin refs/heads/neu-pages
+            git worktree add --detach build/previous FETCH_HEAD
+          else
+            git worktree add --orphan -b neu-pages build/previous
+          fi
+          version=$(SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" cmake -P cmake/Version.cmake)
+          source=(nightly --build build/game)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            source=(stable)
+          fi
+          python3 tools/pages.py "${source[@]}" build/previous build/pages \
+            --version "$version" --commit "$(git rev-parse HEAD)" --run "$SOURCE_RUN"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tag the tested commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+        run: |
+          ref="refs/tags/$VERSION"
+          existing=$(git ls-remote --refs origin "$ref")
+          if [[ -n "$existing" ]]; then
+            git fetch --no-tags origin "$ref"
+            if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $VERSION already points to a different commit"
+              exit 1
+            fi
+          else
+            git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              tag -a "$VERSION" "$GITHUB_SHA" -m "Frontline $VERSION"
+            git push origin "$ref"
+          fi
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: build/pages
+      - uses: actions/deploy-pages@v5
+        id: deployment
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      - name: Verify the public game and version on both channels
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: python3 tools/pages.py verify build/pages "$PAGE_URL"
+      - name: Save the verified site for the next deployment
+        run: |
+          commit=$(git rev-parse HEAD)
+          cp -R build/pages/. build/previous/
+          cd build/previous
+          git add -f -- .
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              commit -m "Publish $commit"
+            git push origin HEAD:refs/heads/neu-pages
+          fi
+
+  release:
+    needs: deploy
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.deploy.outputs.version }}

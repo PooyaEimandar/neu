@@ -24,37 +24,19 @@ Use the [material network, map network and Neural Radiance field](training.md#mo
 
 ## GitHub Pages
 
-The [Pages workflow](../.github/workflows/pages.yml) builds both browser renderers on macOS, runs the simulation and player checks, validates the Wasm modules and assembles a single site. The loading screen and the menu show the same version. Each deployed channel has a `version.json` with the source commit, version and workflow run number.
+[CI](../.github/workflows/ci.yml) tests each push to `main`, builds both browser renderers and validates their WebAssembly modules. [CD](../.github/workflows/cd.yml) deploys the successful build to [nightly](https://pooya.ai/neu/nightly/). Pull requests run CI without publishing.
 
-| Address | Updates when | Version |
-| --- | --- | --- |
-| [Stable](https://PooyaEimandar.github.io/neu/) | A valid release tag builds and deploys successfully | The exact tag, for example `v2026.08.24.28696` |
-| [Nightly](https://PooyaEimandar.github.io/neu/nightly/) | A push to `main` builds and deploys successfully | The commit timestamp in UTC |
-
-Versions use `vYYYY.MM.DD.S` with a two-digit month and day. `S` is the number of whole seconds since midnight UTC, from 0 to 86399 without leading zeros. The example above represents 07:58:16 UTC. Run `cmake -P cmake/Version.cmake` to print a tag for the current time. Without an override, local builds use the UTC time at configuration. Pass `-DNEU_VERSION=v2026.08.24.28696` to reproduce a release label or `-U NEU_VERSION` to clear the override.
-
-**One-time setup.** The repository must support [Pages with GitHub Actions](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages). In **Settings → Pages**, select **GitHub Actions** as the source. Allow `main` and release tags matching `v*` in the `github-pages` environment. Limit tag creation to trusted release maintainers. The workflow needs permission to write the generated `neu-pages` branch. Keep that branch separate from development.
+The loading screen and menu show the commit time in UTC as `vYYYY.MM.DD.S`. The month and day use two digits. `S` counts whole seconds since midnight without leading zeros. For example, `v2026.08.24.28696` means 07:58:16 UTC. Local builds use the configuration time unless you pass `-DNEU_VERSION=v2026.08.24.28696`. Clear the override with `-U NEU_VERSION`.
 
 ### Publish a release
 
-From a clean `main` branch, save the commit you want to release and push it to nightly.
+1. Wait for CI and CD on `main` to pass. Check [nightly’s version and commit](https://pooya.ai/neu/nightly/version.json) and play a round.
+2. Open [Actions → CD](https://github.com/PooyaEimandar/neu/actions/workflows/cd.yml), click **Run workflow**, select **main** and click **Run workflow** again.
+3. CD checks that nightly matches the selected commit, creates its version tag and copies the tested game to [stable](https://pooya.ai/neu/). After both public URLs pass verification, [Release](../.github/workflows/release.yml) publishes [GitHub release notes](https://github.com/PooyaEimandar/neu/releases) for that tag.
 
-```sh
-commit=$(git rev-parse HEAD)
-git push origin main
-```
+CD queues deployments and saves the combined site on `neu-pages` after checking both the loading pages and the version manifests. Each nightly keeps the previous stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
 
-Wait for the [workflow](https://github.com/PooyaEimandar/neu/actions/workflows/pages.yml) to succeed. Check that [nightly’s commit](https://PooyaEimandar.github.io/neu/nightly/version.json) matches `$commit` and play a round. In the same shell, tag that exact commit for stable.
-
-```sh
-version=$(SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$commit") cmake -P cmake/Version.cmake)
-git tag -a "$version" "$commit" -m "Frontline $version"
-git push origin "refs/tags/$version"
-```
-
-Check [stable’s version](https://PooyaEimandar.github.io/neu/version.json) after the second deployment. To add a [GitHub Release](https://cli.github.com/manual/gh_release_create) with release notes, run `gh release create "$version" --verify-tag --title "Frontline $version" --generate-notes`.
-
-Before the first stable release the root links to nightly. The workflow queues both channels together and copies the other channel from `neu-pages`. It saves the combined snapshot there after Pages reports success. If saving fails, rerun that deployment before publishing the next update. An older workflow run cannot overwrite a more recent run of the same channel.
+**Repository setup.** Select **Settings → Pages → GitHub Actions** and allow `main` in the `github-pages` environment. Allow the deployment workflow to write the generated `neu-pages` branch and create `v*` tags. Restrict other writes to trusted maintainers.
 
 **Model files.** The workflow uses the eight exported runtime files under `assets/arena/browser/`. They include the trained material, map, bot policy, four upscalers and a packed lighting field. To update the lighting field, run `build/release/bin/pack_field local/arena/frontline-volume-10/world.neuv assets/arena/browser/frontline-volume-10/world.neup`. Update the other exported files in their corresponding subdirectories. Keep one copy per model, using the current or [legacy filename](training.md#models). The browser downloads these weights as `models.data`. Anyone who can play can download them. Training datasets, checkpoints, logs and the rest of `local/` stay off the site.
 
