@@ -32,7 +32,7 @@ The loading screen and menu show the commit time in UTC as `vYYYY.MM.DD.S`. The 
 
 1. Wait for CI and CD on `main` to pass. Check [nightly’s version and commit](https://pooya.ai/neu/nightly/version.json) and play a round.
 2. Open [Actions → CD](https://github.com/PooyaEimandar/neu/actions/workflows/cd.yml), click **Run workflow**, select **main** and click **Run workflow** again.
-3. CD checks that nightly matches the selected commit, creates its version tag and copies the tested game to [stable](https://pooya.ai/neu/). After both public URLs pass verification, [Release](../.github/workflows/release.yml) publishes [GitHub release notes](https://github.com/PooyaEimandar/neu/releases) for that tag.
+3. CD checks that nightly matches the selected commit, creates its version tag and copies the tested game to [stable](https://pooya.ai/neu/). After both public URLs pass verification, CD publishes a [GitHub Release](https://github.com/PooyaEimandar/neu/releases) with generated notes for that tag.
 
 CD queues deployments and saves the combined site on `neu-pages` after checking both the loading pages and the version manifests. Each nightly keeps the previous stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
 
