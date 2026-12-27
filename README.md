@@ -59,7 +59,7 @@ python3 tools/browser.py --serve 8000
 
 Both desktop players support [LAN multiplayer](docs/play.md). The browser version plays locally with bots.
 
-The [GitHub Pages workflow](docs/browser.md#github-pages) targets [stable](https://PooyaEimandar.github.io/neu/) for version tags and [nightly](https://PooyaEimandar.github.io/neu/nightly/) for successful builds of `main`.
+Every successful CI build of `main` goes to [nightly](https://pooya.ai/neu/nightly/). To tag that build and publish it to [stable](https://pooya.ai/neu/), use [Actions → CD → Run workflow](docs/browser.md#publish-a-release).
 
 ## Documentation
 

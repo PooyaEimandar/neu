@@ -1,4 +1,4 @@
-name: Checks
+name: CI
 
 on:
   pull_request:
@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -68,12 +68,26 @@ jobs:
           command -v emcmake || brew install emscripten
       - name: Build both browser renderers
         run: |
+          version=$(SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" cmake -P cmake/Version.cmake)
           cmake --preset release -DNEU_BUILD_BROWSER=ON -DNEU_BUILD_PROOFS=OFF \
-            -DNEU_BUILD_TESTS=OFF -DNEU_BUILD_BENCH=OFF \
+            -DNEU_BUILD_TESTS=OFF -DNEU_BUILD_BENCH=OFF "-DNEU_VERSION=$version" \
             "-DNEU_BROWSER_MODELS=$PWD/assets/arena/browser"
           cmake --build --preset release --target app_browser
+          python3 tools/pages.py check build/release/site "$version"
+          for file in build/release/site/*.wasm; do
+            node -e 'new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))' "$file"
+          done
       # They need WebGPU with 16-bit floats and WebGL2, and a GPU that keeps up.
       # Remove continue-on-error once they have passed on the runner.
       - name: Check the page in Chrome
         continue-on-error: true
         run: python3 tests/tools/test_browser.py build/release/site
+      - name: Save the main build for CD
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: game
+          path: build/release/site/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
