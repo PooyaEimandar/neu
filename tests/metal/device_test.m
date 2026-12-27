@@ -31,10 +31,16 @@ NEU_TEST(probe_reports_the_device_on_the_scale_ladder)
 		 &err);
 	neu_profile_probe(&device, gpu.device);
 	CHECK_GT(device.memory, 0);
-#if defined(__aarch64__)
-	/* Every Apple silicon Mac is Apple7 (M1) or later. */
-	CHECK_GE(device.generation, 7);
-	CHECK(!device.low_power);
-#endif
+	/* A virtual Mac can expose an older GPU family than its host CPU
+	 * suggests. Check the reported capabilities against Metal itself. */
+	CHECK_EQ(device.low_power, (bool)gpu.device.lowPower);
+	CHECK_EQ(device.memory, gpu.device.recommendedMaxWorkingSetSize);
+	CHECK_LE(device.generation, 11);
+	if (device.generation)
+		CHECK([gpu.device supportsFamily:MTLGPUFamilyApple1 +
+						 device.generation - 1]);
+	if (device.generation < 11)
+		CHECK(![gpu.device
+			supportsFamily:MTLGPUFamilyApple1 + device.generation]);
 	neu_gpu_destroy(&gpu);
 }

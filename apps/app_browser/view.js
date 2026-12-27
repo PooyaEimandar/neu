@@ -32,16 +32,44 @@ addToLibrary({
     views.length = 1;
   },
   player_view_bind_mouse__deps: ['$views'],
-  player_view_bind_mouse: (options) => {
+  player_view_bind_mouse: (options, menu, brand, hint, detail) => {
+    views[options].id = 'settings';
+    views[options].parentElement.id = 'panels';
+    views[menu].id = 'menu';
+    views[brand].id = 'brand';
+    views[hint].id = 'playHint';
+    views[detail].id = 'menuDetail';
     Module['bindMouse'](views[options]);
+  },
+  player_view_local_point__deps: ['$views'],
+  player_view_local_point: (id, point) => {
+    const view = views[id], box = view.getBoundingClientRect();
+    HEAPF64[point >> 3] = (HEAPF64[point >> 3] - box.left) * view.offsetWidth / box.width;
+    HEAPF64[(point >> 3) + 1] = (box.bottom - HEAPF64[(point >> 3) + 1]) * view.offsetHeight / box.height;
+  },
+  player_view_pad_zoom: aiming => {
+    document.getElementById('padZoom').setAttribute('aria-pressed', !!aiming);
+  },
+  player_view_mobile_area__deps: ['$viewRect'],
+  player_view_mobile_area: area => {
+    if (!Module['mobile']) return;
+    // Inset both sides equally so the reticle and hit markers stay on the
+    // camera axis even when only one edge has a cutout.
+    const style = getComputedStyle(document.getElementById('stage'));
+    const inset = edge => parseFloat(style.getPropertyValue('--safe-' + edge)) || 0;
+    const x = Math.max(inset('left'), inset('right'));
+    const y = Math.max(inset('top'), inset('bottom'));
+    viewRect(area).set([x, y, innerWidth - 2 * x, innerHeight - 2 * y]);
   },
   player_view_fit__deps: ['$viewRect'],
   player_view_fit: (view, layer, frame) => {
     const [x, y, width, height] = viewRect(frame);
-    for (const id of ['frame', 'overlay'])
-      Object.assign(document.getElementById(id).style, {
-        left: `${x}px`, bottom: `${y}px`, width: `${width}px`, height: `${height}px`,
-      });
+    const bounds = {left: `${x}px`, bottom: `${y}px`, width: `${width}px`, height: `${height}px`};
+    Object.assign(document.getElementById('overlay').style, bounds);
+    // Scale the fixed-resolution image uniformly, independently of the HUD.
+    // Never resize the drawing buffer or allocate new GPU targets on rotation.
+    Object.assign(document.getElementById('frame').style, Module['mobile'] ?
+      {inset: '0', width: '100%', height: '100%', objectFit: 'cover'} : bounds);
   },
   player_view_fit_group__deps: ['$views'],
   player_view_fit_group: (view, width, height, scale) => {

@@ -22,6 +22,21 @@ The option includes [`NEU_BUILD_WEBGPU`](webgpu.md), and needs what that needs b
 
 Use the [material network, map network and Neural Radiance field](training.md#models) for the current arena. The packer skips incompatible fields just as the desktop player does. If the bot policy is missing, the game uses scripted bots. The learned upscaler is optional.
 
+## Virtual controller
+
+The browser menu has a **Virtual controller** switch before a round and when paused. It defaults to on for phones and tablets and off for other devices. With the controller on, choose a layout. Your browser remembers both settings when local storage is available.
+
+- **Right-handed** (default) puts movement on the left and aiming and all buttons on the right.
+- **Left-handed** puts movement on the right and aiming and all buttons on the left.
+
+Drag anywhere on the movement half and lift to stop. Drag on the aiming half to look around. Each finger keeps its role across the middle of the screen. Hold the bullet button to fire and slide it to keep aiming.
+
+Tap the crouching figure beside Fire to toggle crouch. The crosshair toggles zoom, the circular arrow reloads and the gate button switches gates. Pause opens the menu.
+
+The game fills the mobile browser viewport even with the controller off. It scales the 16:9 image uniformly around the crosshair, cropping the top and bottom on wider screens or the sides on narrower ones. Landscape keeps more of the arena in view. The HUD and controls stay inside the safe area. Rotating the device keeps the same rendering resolution.
+
+Mobile browsers start at **30 FPS** on the **Low** tier (640 × 360 world rendering). The simulation still runs at 60 Hz. WebGL2 skips full-resolution multisampling on mobile to save GPU memory. Use the FPS menu or override the defaults in the URL, for example `?fps=60&--tier&medium`. Changing the controller switch leaves those settings alone.
+
 ## GitHub Pages
 
 [CI](../.github/workflows/ci.yml) tests each push to `main`, builds both browser renderers and validates their WebAssembly modules. [CD](../.github/workflows/cd.yml) deploys the successful build to [nightly](https://pooya.ai/neu/nightly/). Pull requests run CI without publishing.
@@ -37,6 +52,8 @@ The loading screen and menu show the commit time in UTC as `vYYYY.MM.DD.S`. The 
 CD queues deployments and saves the combined site on `neu-pages` after checking both the loading pages and the version manifests. Each nightly keeps the previous stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
 
 **Repository setup.** Select **Settings → Pages → GitHub Actions** and allow `main` in the `github-pages` environment. Allow the deployment workflow to write the generated `neu-pages` branch and create `v*` tags. Restrict other writes to trusted maintainers.
+
+To rehearse locally, run `python3 tests/tools/test_cd.py build/release/site` after building the game. It reads the workflow with Ruby’s YAML parser, runs its shell steps with a temporary Git remote, checks the combined site over loopback and simulates the GitHub CLI. It requires no GitHub credentials.
 
 **Model files.** The workflow uses the eight exported runtime files under `assets/arena/browser/`. They include the trained material, map, bot policy, four upscalers and a packed lighting field. To update the lighting field, run `build/release/bin/pack_field local/arena/frontline-volume-10/world.neuv assets/arena/browser/frontline-volume-10/world.neup`. Update the other exported files in their corresponding subdirectories. Keep one copy per model, using the current or [legacy filename](training.md#models). The browser downloads these weights as `models.data`. Anyone who can play can download them. Training datasets, checkpoints, logs and the rest of `local/` stay off the site.
 
@@ -100,7 +117,7 @@ The **GPU** counter uses `EXT_disjoint_timer_query_webgl2` to measure the WebGL2
 
 ### Frame pacing
 
-Use **Options → FPS** in WebGPU or WebGL2 to switch between **30** and **60** before a match or after pressing **Esc**. Browser **V-Sync** stays **On - Locked**. Native players also offer **No Sync** and a separate V-Sync toggle. The URL sets the initial choice. Use `fps=30` to reduce rendering work or `fps=60` for the default. Input, NPCs, recoil and simulation still advance at 60 Hz. The rate is a target and varies with the GPU, browser and load. For lower resolution try [the medium tier](http://localhost:8000/?gpu=webgl2&fps=30&--tier&medium). A repeatable 3v3 run prints ticks, frames and average FPS in the console.
+Use **Options → FPS** in WebGPU or WebGL2 to switch between **30** and **60** before a match or after pausing. Browser **V-Sync** stays **On - Locked**. Native players also offer **No Sync** and a separate V-Sync toggle. The URL sets the initial choice. The default is 30 on mobile and 60 elsewhere. Input, NPCs, recoil and simulation still advance at 60 Hz. The rate is a target and varies with the GPU, browser and load. Try [the medium tier](http://localhost:8000/?gpu=webgl2&fps=30&--tier&medium) to change resolution. A repeatable 3v3 run prints ticks, frames and average FPS in the console.
 
 ```sh
 python3 tools/browser.py --gpu webgl2 --fps 30 -- --neural-radiance --team-soak
@@ -114,13 +131,14 @@ Both renderers were tested in Chrome and macOS WebKit. WebGPU fragment shaders r
 | --- | --- |
 | `--host`, `--join` | An error: a browser has no UDP |
 | `--governor` | An error, as on [NeuPlayerWebGPU](webgpu.md#the-app) |
+| WASD and mouse | The [virtual controller](#virtual-controller) lets you move and aim with two thumbs. It leaves the mouse unlocked. |
 | Mouse aim | Click to play or resume and lock the mouse. **Esc** releases it. If capture fails, the next gameplay click retries once. After two failures, aim inside the game and hold **Shift** to reposition the cursor without turning. Resuming gives you two fresh attempts. |
 | **Esc** opens the menu | With mouse capture, the browser releases the mouse and the game opens the menu. With a free cursor, the game handles **Esc** directly. |
 | **Command** with F, M or W | The browser's own keys. **Command** also lets go of every key you hold, because browsers on macOS do not report a key that is released while it is down |
 | ASTC textures | The [lossless ones](assets.md), a half or a quarter as wide, because few desktop GPUs besides Apple's read ASTC. Surfaces are softer from close up |
 | Several threads load the models | One does |
 
-Combine the GPU selection with [launch options](play.md) using `&`, as in `http://localhost:8000/?gpu=webgl2&--tier&low`. The page consumes `gpu` and `fps` and forwards the remaining arguments in order. Both renderers start in Neural Radiance with no player flags. The FPS option applies to both renderers and survives an automatic fallback. The menu selection lasts until the page reloads.
+Combine the GPU selection with [launch options](play.md) using `&`, as in `http://localhost:8000/?gpu=webgl2&--tier&low`. The page consumes `gpu` and `fps` and forwards the remaining arguments in order. Both renderers start in Neural Radiance with no player flags. The FPS option applies to both renderers and survives an automatic fallback. The FPS menu selection lasts until the page reloads.
 
 A hidden page rests, for browsers do not wake those. The match stops where it was.
 
@@ -134,6 +152,7 @@ Two builds read `apps/app_browser/CMakeLists.txt`. The one for macOS has the tar
 | `display.c` | The canvas. `apps/app_webgpu/painter.c` draws on it, as on the layer of NeuPlayerWebGPU |
 | `webgl/run.c`, `webgl/render.c` and `webgl/relight.c` | WebGL2 frame loop and renderer, with the GLSL programs in `shaders/webgl` |
 | `view.js` | The views of the overlay (`apps/player/view.h`), as elements of the page |
+| `controller.js`, `controller.css` | Touch controls, device defaults and menu layout. The build embeds both files in the page. |
 | `index.html.in` | The page: the check, the progress of the download, and what the game says when it ends |
 | `models.cmake`, `site.cmake` | Gather the models, and put the page together |
 
@@ -151,12 +170,15 @@ Two builds read `apps/app_browser/CMakeLists.txt`. The one for macOS has the tar
 
 ```sh
 python3 tests/tools/test_browser.py build/release/site  # Chrome with both APIs
+python3 tests/tools/test_browser.py build/release/site --hosted  # Allow automatic fallback on virtual GPUs
 python3 tools/browser.py --gpu webgl2 -- --team-soak
 python3 tools/browser.py --gpu webgpu -- --neural-radiance --team-soak
 python3 tools/browser.py --picture build/last.png -- --no-neural --team-soak
 ```
 
-The browser checks exercise both GPU selections, automatic fallback, menu pacing and player controls. The WebGL2 damage checks fire through the mouse input path and read the arena before and after tone mapping. They check the memory and temporal toggles, filter execution during movement, the loss of illumination and preservation of the wall pattern when a lamp breaks, two hits on one LCD, a shattered case, a stalled turbine next to a running one, grille damage and debris after a direct hub hit, an overhead lamp, the reflected fighter and its transition to a fallen shadow. A separate check disables floating-point color attachments. The low tier uses a 640 × 360 world target and a 1920 × 1080 drawing buffer.
+The browser checks exercise both GPU selections, automatic fallback, menu pacing and player controls. Chrome emulates phone screens in both orientations and tests simultaneous movement, aiming and firing. The hosted run requires WebGL2 and also checks forced WebGPU when the browser reports the required features.
+
+The WebGL2 damage checks fire through the mouse input path and read the arena before and after tone mapping. They check the memory and temporal toggles, filter execution during movement, the loss of illumination and preservation of the wall pattern when a lamp breaks, two hits on one LCD, a shattered case, a stalled turbine next to a running one, grille damage and debris after a direct hub hit, an overhead lamp, the reflected fighter and its transition to a fallen shadow. A separate check disables floating-point color attachments. The low tier uses a 640 × 360 world target and a 1920 × 1080 drawing buffer.
 
 Before the lighting update, a 3v3 match in Chrome 159 on an M2 Max produced these results over 2,400 frames at 1080p and 60 Hz.
 

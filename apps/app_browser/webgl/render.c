@@ -449,7 +449,8 @@ static void filter_world(const struct player_session *s)
  * linear light. Keep the browser's direct path on devices without HDR MSAA. */
 static void composite_open(void)
 {
-	if (!film.linear)
+	/* Avoid full-resolution multisample color and depth buffers on phones. */
+	if (!film.linear || EM_ASM_INT({ return Module['mobile']; }))
 		return;
 	GLint samples = 0;
 	glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA16F, GL_SAMPLES, 1,

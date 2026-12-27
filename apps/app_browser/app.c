@@ -150,52 +150,85 @@ static bool on_key(int type, const EmscriptenKeyboardEvent *ev, void *unused)
 	return true;
 }
 
-static bool on_button(int type, const EmscriptenMouseEvent *ev, void *unused)
+static void push_button(int button, bool down, double time,
+			struct player_point location)
 {
-	const bool down = type == EMSCRIPTEN_EVENT_MOUSEDOWN;
 	enum player_event_kind kind;
 
-	(void)unused;
-	if (ev->button == 0)
+	if (button == 0)
 		kind = down ? PLAYER_EVENT_LEFT_DOWN : PLAYER_EVENT_LEFT_UP;
-	else if (ev->button == 2)
+	else if (button == 2)
 		kind = down ? PLAYER_EVENT_RIGHT_DOWN : PLAYER_EVENT_RIGHT_UP;
 	else
-		return false;
+		return;
 	push(&(struct player_event){
 		.kind = kind,
-		.time = ev->timestamp / 1000.0,
-		.location = { (double)ev->clientX, (double)ev->clientY },
+		.time = time,
+		.location = location,
 	});
+}
+
+static bool on_button(int type, const EmscriptenMouseEvent *ev, void *unused)
+{
+	(void)unused;
+	push_button(ev->button, type == EMSCRIPTEN_EVENT_MOUSEDOWN,
+		    ev->timestamp / 1000.0,
+		    (struct player_point){ ev->clientX, ev->clientY });
 	/* A click also gives the page the keyboard, which is the browser's. */
 	return false;
 }
 
-static bool on_motion(int type, const EmscriptenMouseEvent *ev, void *unused)
+/* The controller sends ASCII keys and the same two buttons as the mouse.
+ * Queue them just like physical input, including releases during a pause. */
+EMSCRIPTEN_KEEPALIVE void page_pad_key(int code, int down)
+{
+	const double now = player_now();
+
+	if (code == 0 || code == 2) {
+		push_button(code, down != 0, now, (struct player_point){});
+	} else {
+		const char name[] = { 'K', 'e', 'y', (char)code, 0 };
+		const enum player_key key = code == 27 ? PLAYER_KEY_ESCAPE :
+							 find_key(name);
+
+		push_key(key, down != 0, false, now);
+	}
+}
+
+static void motion(double dx, double dy, double time)
 {
 	struct player_event *last;
 
-	(void)type;
-	(void)unused;
-	/* When capture is unavailable, use motion within the stage. Shift
-	 * lets the player recenter the cursor without turning the camera. */
-	if (!page.wants_mouse || (!page.has_mouse && ev->shiftKey))
-		return true;
 	if (page.ring.size) {
 		last = &page.events[(page.ring.head + page.ring.size - 1) %
 				    EVENTS];
 		if (last->kind == PLAYER_EVENT_MOUSE_MOVED) {
-			last->delta_x += ev->movementX;
-			last->delta_y += ev->movementY;
-			return true;
+			last->delta_x += dx;
+			last->delta_y += dy;
+			return;
 		}
 	}
 	push(&(struct player_event){
 		.kind = PLAYER_EVENT_MOUSE_MOVED,
-		.time = ev->timestamp / 1000.0,
-		.delta_x = ev->movementX,
-		.delta_y = ev->movementY,
+		.time = time,
+		.delta_x = dx,
+		.delta_y = dy,
 	});
+}
+
+EMSCRIPTEN_KEEPALIVE void page_pad_aim(double dx, double dy)
+{
+	if (page.wants_mouse)
+		motion(dx, dy, player_now());
+}
+
+static bool on_motion(int type, const EmscriptenMouseEvent *ev, void *unused)
+{
+	(void)type;
+	(void)unused;
+	/* Shift lets the player recenter a free cursor without turning. */
+	if (page.wants_mouse && (page.has_mouse || !ev->shiftKey))
+		motion(ev->movementX, ev->movementY, ev->timestamp / 1000.0);
 	return true;
 }
 

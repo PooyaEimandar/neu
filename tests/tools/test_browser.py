@@ -3,6 +3,7 @@
     python3 tests/tools/test_browser.py build/release/site
 """
 
+import argparse
 import contextlib
 import math
 import statistics
@@ -26,13 +27,13 @@ def wait(page, condition, timeout=25):
     raise AssertionError((condition, page.value("document.body?.innerText")))
 
 
-def check(page, url, query, expected, setup=""):
+def check(page, url, query, expected, setup="", timeout=45):
     """Wait for a rendered frame, not just the result of the feature probe."""
     script = page.call("Page.addScriptToEvaluateOnNewDocument", source=setup)
     try:
         page.call("Page.navigate", url=url + query)
         wait(page, f"location.search === '{query}' && !!document.getElementById('splash')")
-        wait(page, "document.getElementById('splash')?.hidden || document.body?.dataset.status")
+        wait(page, "document.getElementById('splash')?.hidden || document.body?.dataset.status", timeout)
         state = page.value("[document.body.dataset.gpu, document.body.dataset.status]")
         files = page.value("performance.getEntriesByType('resource').map(e => e.name.split('/').pop())"
                            ".filter(f => /\\.(data|wasm)$/.test(f)).sort()")
@@ -40,10 +41,12 @@ def check(page, url, query, expected, setup=""):
             assert state == [None, "1"] and not files, (query, state, files)
             assert page.value("document.getElementById('message').textContent") == START_ERROR
         else:
-            assert state == [expected, None], (query, state, page.value("document.body.innerText"))
-            names = ["models.data", "neu_gl.wasm" if expected == "webgl2" else "neu.wasm"]
+            allowed = ("webgpu", "webgl2") if expected == "auto" else (expected,)
+            assert state[0] in allowed and state[1] is None, (query, state, page.value("document.body.innerText"))
+            names = ["models.data", "neu_gl.wasm" if state[0] == "webgl2" else "neu.wasm"]
             assert files == names, (query, files)
-        print(query or "(default)", "->", expected or "error as expected")
+        print(query or "(default)", "->", state[0] or "error as expected", flush=True)
+        return state[0]
     finally:
         page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
 
@@ -314,12 +317,25 @@ def fixture_damage(page, url):
         wait(page, "document.body.innerText.includes('NPCs frozen')")
 
     def walk(code, target):
-        page.call("Input.dispatchKeyEvent", type="keyDown", code=code)
-        try:
-            wait(page, target, timeout=6)
-        finally:
-            page.call("Input.dispatchKeyEvent", type="keyUp", code=code)
-        time.sleep(.1)
+        # Stop on the first rendered frame past the waypoint. Polling from
+        # Python can overshoot the narrow gap beside the spawn wall.
+        reached = page.value(f"""(async () => {{
+            const send = type => window.dispatchEvent(new KeyboardEvent(type, {{code:'{code}'}}));
+            const frame = () => new Promise(requestAnimationFrame);
+            const start = performance.now();
+            send('keydown');
+            try {{
+                while (!({target})) {{
+                    if (performance.now() - start > 12000) return false;
+                    await frame();
+                }}
+            }} finally {{
+                send('keyup');
+                await frame();
+            }}
+            return true;
+        }})()""")
+        assert reached, (code, target, page.value("camera()"))
 
     def brightness(size, dy=0, raw=False, dx=0, reload=False):
         page.value(f"window.probe = {{size:{size},dy:{dy},dx:{dx},raw:{int(raw)},reload:{int(reload)}}}")
@@ -411,7 +427,7 @@ def fixture_damage(page, url):
     # A shattered case leaves the room mesh and produces 48 pieces.
     start()
     aim(0, 0, 1.5)
-    walk("KeyA", "camera()[0] < -4.3")
+    walk("KeyA", "camera()[0] < -4.15")
     walk("KeyW", "camera()[1] > -6")
     aim(-2.1, -2.3, .78)
     before = page.value("solids")
@@ -424,7 +440,7 @@ def fixture_damage(page, url):
     # One hit tears the grille and a vane. A second stalls just this impeller.
     start()
     aim(0, 0, 1.5)
-    walk("KeyD", "camera()[0] > 4.3")
+    walk("KeyD", "camera()[0] > 4.15")
     walk("KeyW", "camera()[1] > -5.35")
     walk("KeyD", "camera()[0] > 6.09")
     walk("KeyW", "camera()[1] > -.67")
@@ -536,6 +552,11 @@ def compact_menu(page):
         wait(page, f"document.getElementById('overlay').offsetWidth === {width}")
 
     resize(640, 420)
+    # Desktop still shows the entire 16:9 image, centered in the window.
+    assert page.value("""(() => {
+        const r = document.querySelector('canvas').getBoundingClientRect();
+        return r.width === 640 && r.height === 360 && r.top === 30;
+    })()""")
     assert page.value("""(() => {
         const labels = [...document.querySelectorAll('#overlay .text')];
         const options = labels.find(v => v.textContent === '30').parentElement.parentElement;
@@ -548,7 +569,236 @@ def compact_menu(page):
     resize(960, 540)
 
 
-def main(site):
+def virtual_controller(page, url, backend):
+    """Move and aim anywhere on the two halves, and shoot with a third finger."""
+    def center(selector):
+        return page.value(f"""(() => {{
+            const r = document.querySelector('{selector}').getBoundingClientRect();
+            return [r.x + r.width / 2, r.y + r.height / 2];
+        }})()""")
+
+    def touch(kind, *points):
+        page.call("Input.dispatchTouchEvent", type="touch" + kind, touchPoints=[
+            dict(id=i, x=x, y=y) for i, (x, y) in enumerate(points, 1)])
+
+    def tap(selector):
+        touch("Start", center(selector))
+        touch("End")
+
+    def resize(width, height):
+        page.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                  deviceScaleFactor=1, mobile=True)
+        wait(page, f"innerWidth === {width} && innerHeight === {height}")
+        # Rotation cancels old pointers. Let the resize event and hit testing
+        # catch up with the new viewport before sending a new touch.
+        page.value("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+
+    def full_screen():
+        assert page.value("""(() => {
+            const canvas = document.getElementById('frame'), box = canvas.getBoundingClientRect();
+            const style = getComputedStyle(canvas);
+            return box.left === 0 && box.top === 0 && box.width === innerWidth && box.height === innerHeight &&
+                style.objectFit === 'cover' && style.objectPosition === '50% 50%' &&
+                canvas.width === 1920 && canvas.height === 1080;
+        })()"""), "mobile image must fill the viewport uniformly at the original render resolution"
+
+    def layout(hand="right"):
+        full_screen()
+        wait(page, """Array.from(document.querySelectorAll('#overlay > div')).some(el => {
+            const r = el.getBoundingClientRect();
+            return r.width === 6 && r.height === 6 && Math.abs(r.x + 3 - innerWidth/2) < 1 &&
+                Math.abs(r.y + 3 - innerHeight/2) < 1;
+        })""")
+        assert page.value("pad.dataset.hand") == hand
+        assert page.value("""(() => {
+            const keys = [...document.querySelectorAll('[data-pad]')].map(el => el.getBoundingClientRect());
+            return keys.every((b, i) => b.left >= 0 && b.right <= innerWidth && b.top >= 0 &&
+                (pad.dataset.hand === 'right' ? b.left >= innerWidth/2 : b.right <= innerWidth/2) &&
+                b.bottom <= innerHeight && b.width >= 44 && b.height >= 44 && keys.slice(i+1).every(a =>
+                a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top));
+        })()"""), "controller buttons must fit on the aiming half without overlap"
+
+    def positions():
+        return page.value("""Array.from(document.querySelectorAll('[data-pad]'), button => {
+            const b = button.getBoundingClientRect();
+            return [b.x + b.width / 2, b.y + b.height / 2];
+        })""")
+
+    setup = """
+        Object.defineProperty(navigator, 'userAgent', {value: 'Mozilla/5.0 (iPhone) Mobile'});
+        window.locks = 0;
+        Element.prototype.requestPointerLock = () => { locks++; };
+    """
+    page.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    page.call("Emulation.setDeviceMetricsOverride", width=844, height=390, deviceScaleFactor=1, mobile=True)
+    check(page, url, "?gpu=" + backend, backend, setup, timeout=150)
+    wait(page, "controller.enabled && !padSwitch.hidden && pad.hidden")
+    full_screen()
+    assert page.value("padHands.offsetWidth && padHands.querySelector('[aria-pressed=true]').dataset.hand === 'right'")
+    assert page.value("Module.arguments.slice(-4).join(' ') === '--tier low --fps 30'")
+    tap("#padSwitch")
+    wait(page, "!controller.enabled && !padSwitch.hidden && !padHands.offsetWidth")
+    full_screen()
+    tap("#padSwitch")
+    wait(page, "controller.enabled && !padSwitch.hidden")
+    # Read the transformed FPS control from the actual HUD.
+    page.value("""document.querySelectorAll('#settings .text').forEach(el => {
+        if (el.textContent === '60') el.id = 'testRate';
+    })""")
+    tap("#testRate")
+    wait(page, "testRate.parentNode.style.backgroundColor === 'rgb(120, 255, 207)'")
+    resize(390, 844)
+    tap("#menu > div:not(.text)")
+    wait(page, "!pad.hidden && document.body.innerText.includes('12 / 12')")
+    key(page, "KeyP")
+    assert page.value("!locks && !document.pointerLockElement && mouseHint.hidden && padSwitch.hidden && !padHands.offsetWidth")
+    layout()
+    # The image goes under the cutout, but the HUD must clear it without
+    # moving the crosshair off the camera axis.
+    page.value("stage.style.setProperty('--safe-left', '44px')")
+    resize(812, 375)
+    layout()
+    assert page.value("document.getElementById('overlay').getBoundingClientRect().left === 44")
+    page.value("stage.style.removeProperty('--safe-left')")
+    resize(844, 390)
+    layout()
+    right = positions()
+    # Observe the input boundary without replacing the game's response.
+    page.value("""(() => {
+        const send = Module._page_pad_key, aim = Module._page_pad_aim;
+        window.keys = {}; window.aimed = 0;
+        Module._page_pad_key = (code, down) => {
+            (keys[code] ??= []).push(down);
+            send(code, down);
+        };
+        Module._page_pad_aim = (x,y) => { aimed += x; aim(x,y); };
+    })()""")
+    tap("[data-pad=crouch]")
+    wait(page, "keys[67]?.join() === 'true'")
+    tap("[data-pad=crouch]")
+    tap("[data-pad=gate]")
+    tap("#padZoom")
+    wait(page, "padZoom.getAttribute('aria-pressed') === 'true'")
+    tap("#padZoom")
+    wait(page, "padZoom.getAttribute('aria-pressed') === 'false'")
+    # A tap is neutral. Start high on the left and slide across the midpoint,
+    # then reverse without having to return to the original contact.
+    touch("Start", (85, 100))
+    touch("Move", (87, 102))
+    assert page.value("!keys[87] && !keys[65] && !keys[83] && !keys[68] && !aimed")
+    touch("Move", (510, 100))
+    wait(page, "keys[68]?.at(-1) && !aimed")
+    touch("Move", (450, 100))
+    wait(page, "keys[68]?.at(-1) === false && keys[65]?.at(-1) && !aimed")
+    touch("End")
+    wait(page, "keys[65]?.at(-1) === false")
+    # Crouch shares the aiming half. Swiping from it aims without crouching.
+    x, y = center("[data-pad=crouch]")
+    touch("Start", (x, y))
+    touch("Move", (x + 35, y - 35))
+    wait(page, "aimed > 0 && !keys[87] && !keys[68].at(-1)")
+    touch("End")
+    assert page.value("keys[67].join() === 'true,false'")
+    page.value("window.aimed = 0")
+    forward = (245, 235)
+    fire = center("[data-pad=fire]")
+    touch("Start", (245, 280))
+    touch("Move", forward)
+    touch("Start", forward, (460, 200))
+    touch("Move", forward, (409, 210))
+    touch("Start", forward, (409, 210), fire)
+    wait(page, "aimed < 0 && keys[87]?.at(-1) && keys[0]?.at(-1)")
+    wait(page, "!document.body.innerText.includes('12 / 12')")
+    touch("Cancel")
+    wait(page, "keys[87]?.at(-1) === false && keys[0]?.at(-1) === false")
+    # Two thumbs suffice to aim and shoot while moving.
+    page.value("window.aimed = 0")
+    touch("Start", (175, 205))
+    touch("Move", (175, 165))
+    touch("Start", (175, 165), fire)
+    touch("Move", (175, 165), (fire[0] - 70, fire[1]))
+    wait(page, "aimed < 0 && keys[87].at(-1) && keys[0].at(-1)")
+    touch("End")
+    wait(page, "!keys[87].at(-1) && !keys[0].at(-1)")
+    tap("[data-pad=reload]")
+    wait(page, "document.body.innerText.includes('12 / 12')")
+    assert page.value("[67,69,82].every(code => keys[code].join() === 'true,false')")
+    resize(568, 320)
+    layout()
+    tap("[data-pad=pause]")
+    wait(page, "pad.hidden && !padSwitch.hidden && !locks")
+    tap("#padHands [data-hand=left]")
+    wait(page, "pad.hidden && padHands.querySelector('[aria-pressed=true]').dataset.hand === 'left'")
+    tap("#menu > div:not(.text)")
+    wait(page, "!pad.hidden && !locks")
+    layout("left")
+    resize(320, 568)
+    layout("left")
+    resize(844, 390)
+    layout("left")
+    for (x, y), (other_x, other_y) in zip(right, positions()):
+        assert abs(x + other_x - 844) < 1 and abs(y - other_y) < 1
+    # The zones swap, while movement and aiming still follow the fingers.
+    page.value("window.aimed = 0")
+    touch("Start", (600, 275))
+    touch("Move", (640, 235))
+    wait(page, "keys[87].at(-1) && keys[68].at(-1) && !aimed")
+    touch("Start", (640, 235), (380, 200))
+    touch("Move", (640, 235), (435, 200))
+    wait(page, "aimed > 0 && keys[87].at(-1) && keys[68].at(-1)")
+    touch("Start", (640, 235), (435, 200), center("[data-pad=fire]"))
+    wait(page, "keys[0].at(-1)")
+    touch("End")
+    wait(page, "!keys[87].at(-1) && !keys[68].at(-1) && !keys[0].at(-1)")
+    tap("[data-pad=crouch]")
+    wait(page, "keys[67].at(-1)")
+    tap("[data-pad=pause]")
+    wait(page, "pad.hidden && !padSwitch.hidden && !keys[67].at(-1)")
+    tap("#padSwitch")
+    wait(page, "!controller.enabled")
+    # An explicit preference survives navigation. Rendering overrides are independent.
+    check(page, url, "?gpu=" + backend + "&fps=60&--tier&medium", backend, setup, timeout=150)
+    wait(page, "!controller.enabled && !padSwitch.hidden && pad.hidden")
+    assert page.value("""Module.arguments.includes('medium') && !Module.arguments.includes('low') &&
+                         Module.arguments.slice(-2).join(' ') === '--fps 60'""")
+    tap("#padSwitch")
+    wait(page, "controller.enabled && padHands.querySelector('[aria-pressed=true]').dataset.hand === 'left'")
+    tap("#padHands [data-hand=right]")
+    wait(page, "pad.dataset.hand === 'right' && pad.hidden")
+    print(backend, "virtual controller passed", flush=True)
+
+
+def desktop_controller(page):
+    """Enable it with a mouse, fire, pause and restore pointer lock mode."""
+    def click(selector):
+        x, y = page.value(f"""(() => {{
+            const r = document.querySelector('{selector}').getBoundingClientRect();
+            return [r.x + r.width / 2, r.y + r.height / 2];
+        }})()""")
+        for kind in ("mousePressed", "mouseReleased"):
+            page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+    assert page.value("!controller.enabled && !padSwitch.hidden && pad.hidden")
+    click("#padSwitch")
+    wait(page, "controller.enabled && !padSwitch.hidden")
+    click("#padHands [data-hand=left]")
+    wait(page, "pad.dataset.hand === 'left' && pad.hidden")
+    click("#padHands [data-hand=right]")
+    wait(page, "pad.dataset.hand === 'right' && pad.hidden")
+    click_stage(page)
+    wait(page, "!pad.hidden && document.body.innerText.includes('12 / 12')")
+    assert page.value("!document.pointerLockElement && mouseHint.hidden")
+    click("[data-pad=fire]")
+    wait(page, "document.body.innerText.includes('11 / 12')")
+    click("[data-pad=pause]")
+    wait(page, "pad.hidden && !padSwitch.hidden")
+    click("#padSwitch")
+    wait(page, "!controller.enabled && !padSwitch.hidden")
+    page.value("localStorage.removeItem('frontline.virtualController')")
+    page.value("localStorage.removeItem('frontline.controllerHand')")
+
+
+def main(site, hosted=False):
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(serve(site))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -557,13 +807,23 @@ def main(site):
         page = Browser("about:blank", size=(960, 540))
         stack.callback(page.close)
         no_gpu = "Object.defineProperty(navigator,'gpu',{value:undefined});"
-        check(page, url, "", "webgpu")
+        # The hosted Mac can take longer than the automatic 15 s fallback.
+        # Keep that fallback real. Also require a frame from forced WebGPU
+        # when the adapter exposes the features needed to run it.
+        auto = check(page, url, "", "auto" if hosted else "webgpu", timeout=90)
+        webgpu = auto == "webgpu" or page.value("missingWebGPU()") == ""
+        if not webgpu:
+            print("::warning::WebGPU unavailable on this runner. Testing WebGL2 and automatic fallback.")
         menu_pacing(page)
         compact_menu(page)
         controls(page)
         error_handling(page, url)
-        check(page, url, "?gpu=webgpu", "webgpu")
-        check(page, url, "?gpu=auto", "webgpu")
+        if webgpu:
+            check(page, url, "?gpu=webgpu", "webgpu", timeout=150)
+            check(page, url, "?gpu=auto", "auto" if hosted else "webgpu", timeout=90)
+        else:
+            check(page, url, "?gpu=webgl2", "webgl2")
+        desktop_controller(page)
         check(page, url, "?gpu=webgl2&--tier&low", "webgl2",
               "Object.defineProperty(navigator,'gpu',{get(){throw Error('Unexpected WebGPU probe')}});")
         assert page.value("document.querySelector('canvas').width") == 1920
@@ -572,14 +832,16 @@ def main(site):
         controls(page, radiance=True)
         assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
         pointer_capture(page, url, "webgl2", False)
-        pointer_capture(page, url, "webgpu", True)
+        if webgpu:
+            pointer_capture(page, url, "webgpu", True)
         pointer_fallback(page, url, "webgl2", """
             Element.prototype.requestPointerLock = () => Promise.reject(new DOMException(
                 "If you see this error we have a bug. Please report this bug to chromium.", "UnknownError"));
         """)
-        pointer_fallback(page, url, "webgpu", """
-            Element.prototype.requestPointerLock = () => { throw new DOMException("Blocked", "SecurityError"); };
-        """)
+        if webgpu:
+            pointer_fallback(page, url, "webgpu", """
+                Element.prototype.requestPointerLock = () => { throw new DOMException("Blocked", "SecurityError"); };
+            """)
         fixture_damage(page, url)
         check(page, url, "?gpu=webgl2&fps=30&--neural-radiance", "webgl2", """
             const proto = WebGL2RenderingContext.prototype, draw = proto.drawArrays;
@@ -633,23 +895,31 @@ def main(site):
         assert page.value("document.body.innerText.includes('GL NN')")
         check(page, url, "", "webgl2", no_gpu)
         check(page, url, "?gpu=auto", "webgl2", "delete WebAssembly.Suspending;")
-        check(page, url, "?gpu=auto&--no-neural", "webgl2", "navigator.gpu.requestAdapter=async()=>null;")
-        check(page, url, "?gpu=auto", "webgl2", "navigator.gpu.requestAdapter=async()=>({features:new Set()});")
-        check(page, url, "", "webgl2", "navigator.gpu.requestAdapter=async()=>{throw Error('denied')};")
-        # A rejection after the capability probe requires a new canvas. The
-        # reload must keep the URL and reach a frame without retrying forever.
-        check(page, url, "?gpu=auto&--tier&low", "webgl2",
-              "GPUAdapter.prototype.requestDevice=async()=>{throw Error('device unavailable')};")
-        # A stalled driver can leave an unresolved promise without an error.
-        check(page, url, "?gpu=auto&fps=30", "webgl2",
-              "GPUAdapter.prototype.requestDevice=()=>new Promise(()=>{});")
-        menu_pacing(page, "30")
+        if webgpu:
+            check(page, url, "?gpu=auto&--no-neural", "webgl2", "navigator.gpu.requestAdapter=async()=>null;")
+            check(page, url, "?gpu=auto", "webgl2", "navigator.gpu.requestAdapter=async()=>({features:new Set()});")
+            check(page, url, "", "webgl2", "navigator.gpu.requestAdapter=async()=>{throw Error('denied')};")
+            # A rejection or stall after the probe requires a fresh canvas.
+            check(page, url, "?gpu=auto&--tier&low", "webgl2",
+                  "GPUAdapter.prototype.requestDevice=async()=>{throw Error('device unavailable')};")
+            check(page, url, "?gpu=auto&fps=30", "webgl2",
+                  "GPUAdapter.prototype.requestDevice=()=>new Promise(()=>{});")
+            menu_pacing(page, "30")
         check(page, url, "?gpu=webgpu", None, no_gpu)
         check(page, url, "?gpu=invalid", None)
         check(page, url, "?gpu=webgl2&fps=invalid", None)
         check(page, url, "?gpu=auto&gpu=webgl2", None)
         check(page, url, "?gpu=auto", None, no_gpu + "HTMLCanvasElement.prototype.getContext=()=>null;")
+        # Start mobile emulation before the first navigation in a clean profile.
+        # Repeatedly changing device type in one tab can lose touch events.
+        for backend in (("webgl2", "webgpu") if webgpu else ("webgl2",)):
+            with contextlib.closing(Browser("about:blank", size=(844, 390))) as phone:
+                virtual_controller(phone, url, backend)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("site", type=Path)
+    parser.add_argument("--hosted", action="store_true", help="allow automatic fallback on virtual GPUs")
+    args = parser.parse_args()
+    main(args.site.resolve(), args.hosted)
