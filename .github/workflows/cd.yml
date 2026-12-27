@@ -111,10 +111,25 @@ jobs:
           fi
 
   release:
+    name: Publish GitHub Release
     needs: deploy
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
-    uses: ./.github/workflows/release.yml
-    with:
-      version: ${{ needs.deploy.outputs.version }}
+    steps:
+      - name: Publish release notes for the deployed tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.deploy.outputs.version }}
+        run: |
+          commit=$(gh api "repos/$GH_REPO/commits/$VERSION" --jq .sha)
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $VERSION no longer matches the deployed commit"
+            exit 1
+          fi
+          if ! gh release view "$VERSION" --json url --jq .url; then
+            gh release create "$VERSION" --verify-tag --title "Frontline $VERSION" --generate-notes
+          fi
