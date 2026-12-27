@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Neu - Frontline</title>
+<link rel="icon" href="icon.svg">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  #stage { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; }
+  #frame, #overlay, #overlay div { position: absolute; }
+  #overlay { overflow: hidden; }
+  #overlay div { transform-origin: 0 100%; }
+  #overlay, #splash { font-family: system-ui, sans-serif; cursor: default; }
+  #mouseHint {
+    position: absolute; top: 14%; left: 50%; transform: translateX(-50%); margin: 0;
+    padding: 8px 14px; color: #e8fff9; background: #09171ce6; border-radius: 8px;
+    font: 500 14px/1.4 system-ui, sans-serif; text-align: center; pointer-events: none;
+    width: max-content; max-width: 85%;
+  }
+  .text { white-space: pre; padding: 0 2px; line-height: 1.19; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none; }
+  #splash {
+    position: absolute; inset: 0; display: grid; place-content: center; justify-items: center;
+    gap: clamp(14px, 3vh, 32px); text-align: center; color: #f3fffb; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 45%, #103235, #081518 52%, #040a0d);
+  }
+  #splash[hidden] { display: none; }
+  #splash h1 {
+    position: relative; margin: 0; font-size: clamp(40px, min(15vw, 23vh), 148px);
+    line-height: 1.15; letter-spacing: -.04em; font-weight: 780;
+    animation: breathe 2.4s ease-in-out infinite alternate;
+  }
+  #splash h1::after {
+    content: attr(data-title) / ""; position: absolute; inset: 0; color: #78ffcf;
+    mask-image: linear-gradient(110deg, transparent 38%, black 50%, transparent 62%);
+    mask-size: 350% 100%; animation: sweep 1.9s ease-in-out infinite;
+  }
+  @keyframes sweep { from { mask-position: 100% 0; } to { mask-position: 0 0; } }
+  @keyframes breathe { from { transform: scale(.98); opacity: .82; } to { transform: scale(1); opacity: 1; } }
+  #message { margin: 0; width: min(86vw, 44rem); color: #bdd5d2; font-size: clamp(13px, 1.2vw, 17px);
+    font-variant-numeric: tabular-nums; line-height: 1.5; overflow-wrap: anywhere; }
+  #version { font: 500 clamp(12px, 1.1vw, 15px) ui-monospace, monospace; color: #91b9b5; }
+  body[data-status] #splash h1 { animation: none; }
+  body[data-status] #splash h1::after { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    #splash h1 { animation: none; }
+    #splash h1::after { display: none; }
+  }
+</style>
+</head>
+<body oncontextmenu="return false">
+<div id="stage">
+  <canvas id="frame"></canvas>
+  <div id="overlay" hidden></div>
+  <p id="mouseHint" role="status" hidden>Move the mouse to aim. Hold Shift to reposition the cursor.</p>
+  <div id="splash">
+    <h1 data-title="Frontline">Frontline</h1>
+    <p id="message" role="status">Loading arena…</p>
+    <span id="version">@NEU_VERSION@</span>
+  </div>
+</div>
+<script>
+const message = document.getElementById('message');
+const splash = document.getElementById('splash');
+const say = (text) => {
+  if (document.body.dataset.status !== undefined) return;
+  message.textContent = text;
+  splash.hidden = !text;
+};
+
+let backend;
+let automatic = false;
+let started = false;
+let startupTimer;
+
+/* An unresponsive driver may never reject the pipeline promise. Only
+   count visible startup time after the program and models have loaded. */
+function watchStartup() {
+  clearTimeout(startupTimer);
+  if (automatic && backend === 'webgpu' && !started && !document.hidden &&
+      document.body.dataset.status === undefined) {
+    startupTimer = setTimeout(() => retryGL('No first WebGPU frame after 15 seconds.'), 15000);
+  }
+}
+
+function stopWatching() {
+  clearTimeout(startupTimer);
+  document.removeEventListener('visibilitychange', watchStartup);
+}
+
+/* If a driver fails after taking the canvas, retry on a fresh page once.
+   Keep the original URL and clear the marker as soon as the retry starts. */
+function retryGL(reason) {
+  if (!automatic || backend !== 'webgpu' || started) return false;
+  stopWatching();
+  console.warn('WebGPU startup failed, retrying WebGL2.', reason);
+  history.replaceState({ ...history.state, neuRetryGL: true }, '');
+  automatic = false;
+  location.reload();
+  return true;
+}
+
+/* Only game failures belong here. Extensions can also raise errors on window. */
+function fail(reason, status = 1) {
+  if (document.body.dataset.status !== undefined) return;
+  if (retryGL(reason)) return;
+  stopWatching();
+  console.error(reason);
+  say(started ? 'Frontline stopped. Reload to try again.' :
+                "Frontline couldn't start. Reload to try again.");
+  document.body.dataset.status = status;
+}
+
+/* What the game needs of the browser. Nothing is downloaded before it is there. */
+async function missingWebGPU() {
+  if (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function')
+    return 'WebGPU mode needs WebAssembly JSPI.';
+  if (!navigator.gpu)
+    return isSecureContext ? 'This browser has no WebGPU.' : 'WebGPU needs https or localhost.';
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter)
+    return 'WebGPU found no GPU that it can use.';
+  if (!adapter.features.has('shader-f16'))
+    return 'This GPU cannot calculate with 16-bit floats (shader-f16).';
+  return '';
+}
+
+async function selectGPU(request) {
+  if (!['auto', 'webgpu', 'webgl2'].includes(request))
+    throw Error('Unknown gpu parameter. Use auto, webgpu or webgl2.');
+  automatic = request === 'auto';
+  const retry = history.state?.neuRetryGL;
+  if (retry) history.replaceState({ ...history.state, neuRetryGL: false }, '');
+  let problem = '';
+  if (request !== 'webgl2' && !(automatic && retry)) {
+    say('Looking for WebGPU');
+    try {
+      problem = await missingWebGPU();
+    } catch (error) {
+      problem = error.message || String(error);
+    }
+    if (!problem) return 'webgpu';
+    if (!automatic) throw Error(problem);
+    console.warn(problem, 'Trying WebGL2.');
+  }
+  say('Looking for WebGL2');
+  const canvas = document.getElementById('frame');
+  canvas.addEventListener('webglcontextlost', () => fail('WebGL2 context lost. Reload to restart the game.'));
+  if (!canvas.getContext('webgl2', { alpha: false, antialias: false, depth: true }))
+    throw Error([problem, 'WebGL2 is unavailable.'].filter(Boolean).join(' '));
+  return 'webgl2';
+}
+
+const load = (src) => new Promise((resolve, reject) => {
+  const script = document.createElement('script');
+  Object.assign(script, { src, onload: resolve, onerror: () => reject(Error(`${src} is not there.`)) });
+  document.body.append(script);
+});
+
+/* The bytes of the program and of the models, which come at the same time. */
+const loaded = { program: 0, models: 0 };
+const progress = (what, bytes) => {
+  loaded[what] = bytes;
+  say(`Loading ${Math.round((loaded.program + loaded.models) / 1e6)} of ${backend === 'webgl2' ? @GL_MEGABYTES@ : @MEGABYTES@} MB - ${backend}`);
+};
+
+/* Some embedded browsers expose pointer lock but reject the request.
+   Handle both the event-only API and browsers that return a promise. */
+const stage = document.getElementById('stage');
+const mouseHint = document.getElementById('mouseHint');
+let captureWanted = false;
+let capturePending = false;
+let attempts = 0;
+let optionsPanel;
+let hintTimer;
+
+function freeMouse() {
+  capturePending = false;
+  if (!captureWanted || document.pointerLockElement === stage || !mouseHint.hidden) return;
+  mouseHint.textContent = attempts < 2 ? 'Click to retry mouse lock.' :
+    'Move the mouse to aim. Hold Shift to reposition the cursor.';
+  mouseHint.hidden = false;
+  hintTimer = setTimeout(() => { mouseHint.hidden = true; }, 5000);
+}
+
+function requestCapture() {
+  if (capturePending || attempts >= 2 || document.pointerLockElement === stage) return;
+  clearTimeout(hintTimer);
+  mouseHint.hidden = true;
+  if (!stage.requestPointerLock) {
+    attempts = 2;
+    return freeMouse();
+  }
+  attempts++;
+  capturePending = true;
+  try {
+    stage.requestPointerLock()?.catch(freeMouse);
+  } catch {
+    freeMouse();
+  }
+}
+
+function captureMouse(active) {
+  if (active === captureWanted) return;
+  captureWanted = active;
+  if (active) return requestCapture();
+  attempts = 0;
+  clearTimeout(hintTimer);
+  mouseHint.hidden = true;
+  if (document.pointerLockElement === stage) document.exitPointerLock();
+}
+
+// The game consumes clicks on a later frame. Ask while the browser is
+// dispatching the original gesture, without swallowing the game event.
+stage.addEventListener('mousedown', event => {
+  if (!started || !splash.hidden || !optionsPanel) return;
+  if (captureWanted) {
+    if (event.button === 0 || event.button === 2) requestCapture();
+  } else if (event.button === 0 && !optionsPanel.hidden && !optionsPanel.contains(event.target)) {
+    captureMouse(true);
+  }
+});
+document.addEventListener('pointerlockerror', freeMouse);
+document.addEventListener('pointerlockchange', () => {
+  capturePending = false;
+  if (document.pointerLockElement !== stage) return;
+  clearTimeout(hintTimer);
+  mouseHint.hidden = true;
+  // A delayed grant can arrive after the player has returned to the menu.
+  if (!captureWanted) document.exitPointerLock();
+});
+
+var Module = {
+  bindMouse: panel => { optionsPanel = panel; },
+  captureMouse,
+  setStatus: (text) => {
+    const bytes = text.match(/^Downloading data... .(\d+)/);
+    if (bytes)
+      progress('models', +bytes[1]);
+    else if (text)
+      say('Preparing arena…');
+  },
+  instantiateWasm: (imports, done) => {
+    const count = new TransformStream({
+      transform: (part, out) => {
+        progress('program', loaded.program + part.length);
+        out.enqueue(part);
+      },
+    });
+    const file = backend === 'webgl2' ? 'neu_gl.wasm' : 'neu.wasm';
+    fetch(file).then((answer) => {
+      if (!answer.ok)
+        throw Error(file + ' is not there.');
+      const program = new Response(answer.body.pipeThrough(count), { headers: { 'Content-Type': 'application/wasm' } });
+      return WebAssembly.instantiateStreaming(program, imports);
+    }).then(({ instance, module }) => done(instance, module)).catch(fail);
+    return {};
+  },
+  onRuntimeInitialized: () => {
+    if (automatic && backend === 'webgpu') {
+      document.addEventListener('visibilitychange', watchStartup);
+      watchStartup();
+    }
+  },
+  /* The display calls it. */
+  onFirstFrame: () => {
+    if (document.body.dataset.status !== undefined) return;
+    started = true;
+    stopWatching();
+    document.getElementById('overlay').hidden = false;
+    splash.hidden = true;
+  },
+  printErr: (text) => console.warn(text),
+  onAbort: (why) => fail(why),
+  /* tools/browser.py waits for it. */
+  onExit: (status) => {
+    if (document.body.dataset.status !== undefined) return;
+    if (status) return fail('Frontline exited with code ' + status, status);
+    stopWatching();
+    say('The game has ended. Load the page again for another one.');
+    document.body.dataset.status = status;
+  },
+};
+
+(async () => {
+  /* The options of docs/play.md can follow the address: ?--no-neural&--tier&low */
+  const options = [];
+  let gpu, fps;
+  for (const part of location.search.slice(1).split('&').filter(Boolean)) {
+    const arg = decodeURIComponent(part);
+    if (arg.startsWith('fps=')) {
+      if (fps !== undefined) throw Error('Specify fps only once.');
+      fps = arg.slice(4);
+      if (!['30', '60'].includes(fps)) throw Error('Use fps=30 or fps=60.');
+      continue;
+    }
+    if (!arg.startsWith('gpu=')) {
+      options.push(arg);
+      continue;
+    }
+    if (gpu !== undefined) throw Error('Specify gpu only once.');
+    gpu = arg.slice(4);
+  }
+  backend = await selectGPU(gpu ?? 'auto');
+  document.body.dataset.gpu = backend;
+  const gl = backend === 'webgl2';
+  if (!options.length || (gl && !options.some(s =>
+      ['--neural-radiance', '--neural-shading', '--no-neural'].includes(s))))
+    options.push('--neural-radiance');
+  if (fps) options.push('--fps', fps);
+  Module.arguments = options;
+  await load('models.js');
+  // Emscripten starts the model download in models.js and awaits it in preRun.
+  // Catch that failure here without listening to unrelated browser promises.
+  Module.preRun = Module.preRun.map(run => async (...args) => {
+    try {
+      await run(...args);
+    } catch (error) {
+      fail(error);
+    }
+  });
+  await load(gl ? 'neu_gl.js' : 'neu.js');
+})().catch(fail);
+</script>
+</body>
+</html>

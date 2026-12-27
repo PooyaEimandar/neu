@@ -1,0 +1,55 @@
+{
+  "about": [
+    "What tools/wgsl.py cannot learn from the Metal text and the C code, by entry point.",
+    "A slot is the number of the buffer or texture in the Metal text.",
+    "",
+    "format   the WebGPU format of a texture that the kernel writes. Metal needs none in the",
+    "         text, and WebGPU can write fewer formats than Metal, so this is a choice:",
+    "         one and two channels become four.",
+    "storage  these `constant` buffers become storage buffers although they would fit in a",
+    "         uniform, because the kernel is faster so.",
+    "uniform  and these uniforms although their size depends on a file, for the same reason.",
+    "         The kernel's own loops must say how much of them it reads.",
+    "runs     the C code dispatches the kernel several times in a pass whose dispatches may run",
+    "         at once. Dawn runs them one after the other, so the backend makes one dispatch of",
+    "         up to so many.",
+    "own      and these uniforms are another for each run.",
+    "same     nothing in the engine binds this buffer yet. It is the named slot of another",
+    "         entry point: [entry, slot].",
+    "unread   the C code binds this buffer there although the pass never reads it.",
+    "why      the reason, for people."
+  ],
+
+  "aggregateMap": { "format": { "0": "rgba8unorm" } },
+  "finishMap": { "format": { "0": "rgba8unorm" } },
+  "materialMap": { "format": { "0": "rgba8unorm" } },
+  "bakeYard": { "format": { "0": "rgba16float" } },
+  "bakeFixtures": { "format": { "0": "rgba8unorm" } },
+  "fieldResolve": { "format": { "0": "rgba8unorm", "1": "rgba8unorm" } },
+  "fieldRelight": { "format": { "1": "rgba8unorm", "2": "rgba8unorm" } },
+  "casterTile": { "format": { "2": "rgba16float" }, "runs": 5, "own": [0, 4, 8] },
+  "gearLights": { "runs": 5, "own": [2, 8] },
+  "gearReflection": { "format": { "7": "rgba16float" } },
+  "gearReflectionPlain": { "format": { "7": "rgba16float" } },
+  "volumeShade": { "format": { "7": "rgba16float" } },
+  "glowSource": { "format": { "0": "rgba16float" } },
+  "glowSpread": { "format": { "1": "rgba16float" } },
+  "resolveArena": { "format": { "0": "rgba16float" } },
+  "frameComposite": { "format": { "2": "rgba16float" } },
+  "display_rgb": { "format": { "0": "rgba8unorm" } },
+
+  "volumeReadouts": { "format": { "0": "rgba16float" } },
+
+  "mapDecode": { "storage": [3] },
+  "srFeatures": { "uniform": [1] },
+  "volumeTemporal": { "uniform": [3] },
+
+  "kilnVertex": {
+    "unread": { "6": "neu_viewmodel_light.net" },
+    "why": "The shadow of a fallen fighter needs its depth alone. The pass binds a buffer that nobody writes, so that it waits for nothing."
+  },
+  "fgInterpolate": {
+    "same": { "0": ["srResolve", 7], "1": ["srResolve", 7], "2": ["frameMotion", 4], "4": ["srResolve", 7] },
+    "why": "Only the tests call the frame generator. It makes a frame between two finished ones."
+  }
+}

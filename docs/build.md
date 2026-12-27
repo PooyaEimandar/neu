@@ -1,0 +1,79 @@
+# Build and test
+
+You need the Xcode command-line tools, CMake 3.28 or later and Ninja. The compiler must know C23's `constexpr` and `#embed`, as Clang does since version 19. What is built runs on macOS 14 or later.
+
+CMake downloads the dependencies itself, pinned to a commit or a release and checked against a SHA-256:
+
+| Library | Licence | Use |
+| --- | --- | --- |
+| [SDL 3.4.22](https://github.com/libsdl-org/SDL) | zlib | The player's window, input and captured cursor. Linked statically, without its renderers and the devices the game does not read |
+| [cgltf 1.15](https://github.com/jkuhlmann/cgltf) | MIT | Reads the three GLB meshes |
+| [Dawn v20261222.150506](https://dawn.googlesource.com/dawn) | BSD-3-Clause | WebGPU, as the static library of its release. Only with `-DNEU_BUILD_WEBGPU=ON` |
+| Emdawnwebgpu, of the same release | BSD-3-Clause and MIT | The same header over the WebGPU of a browser. Only with `-DNEU_BUILD_BROWSER=ON` |
+| [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo) | IJG and BSD | Only the offline packers, with `-DNEU_BUILD_PACKER=ON` |
+| [astcenc 5.7.1](https://github.com/ARM-software/astc-encoder) | Apache-2.0 | Only the offline packers on macOS, with `-DNEU_BUILD_PACKER=ON` |
+
+An app carries the licences of the libraries in it, in `Contents/Resources/Licenses.txt`. `neu_player_app()` names them.
+
+The portable libraries (`src/neu` without `src/neu/renderer` and the backends in `src/neu/gpu`) need only cgltf. SDL is fetched and built only where there is a player, which is on macOS.
+
+```sh
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
+```
+
+| Preset | Use |
+| --- | --- |
+| `release` | Optimized, thin LTO. Executables in `build/release/bin`. |
+| `debug` | Unoptimized, for a debugger. |
+| `sanitize` | Debug with AddressSanitizer and UndefinedBehaviorSanitizer. Any report stops the test, so it fails. |
+| `reference` | Release plus the offline path-traced reference and capture kernels (`NEU_PATH_REFERENCE`). |
+| `x86_64` | Release for Intel Macs. Runs under Rosetta and checks the SSE code paths. |
+| `wasm` | The portable libraries and their tests for WebAssembly: `emcmake cmake --preset wasm`, then run tests with `node`. |
+
+Four cache options change what is built. `-DNEU_TEXTURES=rgba` embeds the lossless RGBA8 material arrays in place of ASTC, for GPUs without ASTC; it is the default for any build that can run on an Intel Mac, such as the `x86_64` preset. `-DNEU_BUILD_PACKER=ON` builds the offline packers and the `materials` target. It needs a C++ compiler, because Arm publishes astcenc only as C++. See [Assets](assets.md). `-DNEU_BUILD_WEBGPU=ON` builds the renderer for WebGPU too, with its shaders, tests, benchmark and app (the target `app_webgpu`) on Dawn, which needs a C++ compiler for the linker. See [WebGPU](webgpu.md). `-DNEU_BUILD_BROWSER=ON` includes that and adds the target `app_browser`, which builds the game for web browsers with Emscripten. See [The browser](browser.md).
+
+## The code
+
+Neu is written in C23 with the GNU extensions, in the [Linux kernel's style](c-style.md). The files that talk to Metal or AppKit are Objective-C (`.m`) without ARC. The renderer (`src/neu/renderer`) is C, and `neu::renderer_metal` compiles it as Objective-C, because its calls of the GPU become messages to Metal. A function that can fail returns 0 or a negative errno and says why in a `struct neu_err`. Neu's own code does not allocate per tick or per frame. SDL, Metal and AppKit still allocate internally.
+
+[`src/neu/base/cleanup.h`](../src/neu/base/cleanup.h) has the macros that say who frees what. Clang's static analyzer checks them, with the flags of a configured build:
+
+```sh
+python3 tools/analyze.py                             # every file that build/release compiles
+python3 tools/analyze.py src/neu/net                 # only paths that contain this
+python3 tools/analyze.py build/reference examples    # as configured in another folder
+```
+
+It prints each leak, double free and use after free that it finds, and exits with 1 if there is one. It also lists the files that the build leaves out, and it stops at an argument that fits no file, such as a build folder that is not configured. `-DNEU_PATH_REFERENCE=ON` and `-DNEU_BUILD_PACKER=ON` bring in all but the proofs and WebGPU. That takes a second build with `-DNEU_BUILD_WEBGPU=ON`, which does not go together with the reference.
+
+## Tests
+
+Each test executable takes substring filters, `--exact`, `--skip <filter>` and `--list`. GPU tests that need trained weights or captures are opt-in: add `--ignored`. They read `local/arena`, or `$NEU_LOCAL/arena` when set.
+
+```sh
+build/release/bin/neu_world_tests elimination
+build/release/bin/neu_metal_tests --ignored volume_
+```
+
+`python3 tools/neu.py <preset> <target> [args]` builds one target and runs it, which is what the research scripts use. The scripts use only the standard library to build and run (training needs MLX and NumPy). Steps that differ between operating systems, such as launching and verifying the player app, checking for a locked screen and finding Blender, live in `tools/platforms.py`; on a system without one yet, the step stops and says so.
+
+The release and debug presets also run [the proofs](proofs.md) when [CBMC](https://github.com/diffblue/cbmc) 6.6 or later is installed (`brew install cbmc`). They take about three minutes on an M2 Max, and `-DNEU_BUILD_PROOFS=OFF` leaves them out. Without CBMC the build says so and runs the other tests.
+
+`neu_net_tests` runs a host and up to two clients through a simulated link with delay, jitter and loss, without a socket or a window. It checks that each client ends every tick agreeing with the host; that the host alone decides cover, the gate and every shot; that a snapshot leaves out opponents its client cannot see; that late commands, lost snapshots, silent seats and late joins recover; and that malformed, stale or unknown packets change nothing. The `net::` tests in `neu_player_tests` play a hosted and a joined session against each other over loopback: a host that is started again, keys held through a new round, a full match, and what the menu says. `python3 -m unittest discover -s research/arena -p 'test_net.py'` tests the comparison script of [the two-window check](benchmarks.md#multiplayer-on-one-mac), and that `verify_frontline.py` tells a covered window from a slow run.
+
+On GitHub, [Checks](../.github/workflows/checks.yml) runs for every pull request and every push to `main`: the tests of the release and sanitize presets, all proofs, and a build of the browser page. The GPU tests and the [browser checks](browser.md#test-it) run there too, but do not fail it yet, because the runner's GPU is a virtual one.
+
+Opt-in GPU tests that render views write them under `local/arena/comparison` as raw 1920 × 1080 RGB24 (`.rgb`) or `.ppm` images:
+
+| Filter | Checks | Folder |
+| --- | --- | --- |
+| `volume_` | Neural Radiance: a full turn, revisits, shutters, mode switches, moving robots, breaking a case and an LCD | `volume` |
+| `wall_` | Every exposed wall face, the wall lamps, and shots on fittings, walls and robots | `walls` |
+| `monitor_wreck_views` | One monitor after each hit, in both render modes, with the GPU time. `NEU_DAMAGE_VIEWS` names a subfolder | `../damage-views-03` |
+| `relight_` | Dead lamps, the fighter shadow, fallen glass and reflected debris. `relight_stays_finite` draws no picture: it looks for light that is infinite or no number after 12 matches with more damage | `relight` |
+| `reflect_` | The polished floor. Under the reference preset with `NEU_TRUTH_SPP=256`, `reflect_views` adds the tracer's light and `research/arena/reflect_views.py` scores against it | `reflect` |
+| `firing_cycle`, `rig_shadows` | The muzzle flash, sparks and smoke; the weapon and robot shadows | `comparison` |
+
+Set `NEU_VOLUME_CAPTURE` (for `volume_live_combat`) or `NEU_DAMAGE_CAPTURE` (for `damage_views`) to an absolute file path to record 1920 × 1080 RGB24 at 60 ticks a second, about 2 to 3 GB.

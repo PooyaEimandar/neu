@@ -1,0 +1,188 @@
+// Stands for Apple's metal_stdlib, so that plain clang can parse the Metal
+// text as C++ and type it. Only declarations: tools/wgsl.py knows the meaning
+// of every function here by its name. A function without a body is a builtin.
+#pragma once
+#pragma clang system_header
+#define kernel
+#define vertex
+#define fragment
+#define device
+#define thread
+#define threadgroup
+#define constant const
+
+typedef unsigned int uint;
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef _Float16 half;
+typedef __SIZE_TYPE__ size_t;
+constexpr half operator""h(long double v) { return half(v); }
+constexpr half operator""h(unsigned long long v) { return half(v); }
+
+#define VEC(T)                                             \
+  typedef T T##2 __attribute__((ext_vector_type(2)));      \
+  typedef T T##3 __attribute__((ext_vector_type(3)));      \
+  typedef T T##4 __attribute__((ext_vector_type(4)));
+VEC(half) VEC(float) VEC(int) VEC(uint) VEC(uchar) VEC(ushort) VEC(short) VEC(char)
+#undef VEC
+
+// The elements of a scalar, a vector or a packed vector.
+template <class T> struct el { typedef T t; static constexpr int n = 1; };
+template <class T, int N> struct vecn;
+#define EL(T)                                                        \
+  template <> struct el<T##2> { typedef T t; static constexpr int n = 2; }; \
+  template <> struct el<T##3> { typedef T t; static constexpr int n = 3; }; \
+  template <> struct el<T##4> { typedef T t; static constexpr int n = 4; }; \
+  template <> struct vecn<T, 1> { typedef T t; };                    \
+  template <> struct vecn<T, 2> { typedef T##2 t; };                 \
+  template <> struct vecn<T, 3> { typedef T##3 t; };                 \
+  template <> struct vecn<T, 4> { typedef T##4 t; };
+EL(half) EL(float) EL(int) EL(uint) EL(uchar) EL(ushort) EL(short) EL(char)
+#undef EL
+template <class T, int N> using vec = typename vecn<T, N>::t;
+
+template <class T> struct packed3 {
+  T v[3];
+  packed3() = default;
+  constexpr packed3(vec<T, 3> a) : v{a[0], a[1], a[2]} {}
+  constexpr T &operator[](int i) { return v[i]; }
+  constexpr const T &operator[](int i) const { return v[i]; }
+  constexpr operator vec<T, 3>() const { return vec<T, 3>{v[0], v[1], v[2]}; }
+};
+typedef packed3<half> packed_half3;
+typedef packed3<float> packed_float3;
+typedef packed3<uchar> packed_uchar3;
+template <class T> struct el<packed3<T>> { typedef T t; static constexpr int n = 3; };
+
+// float3(a, b): a type name before a bracket is the constructor.
+template <class T> constexpr auto elem(const T &a, int i) {
+  if constexpr (requires { a.v[0]; }) return a.v[i];
+  else if constexpr (el<T>::n == 1) return a;
+  else return a[i];
+}
+template <class V> constexpr V mk() { return V{}; }
+template <class V, class A> constexpr V mk(A a) {
+  typedef typename el<V>::t T;
+  constexpr int s = el<A>::n > 1;
+  if constexpr (el<V>::n == 2) return V{T(elem(a, 0)), T(elem(a, s))};
+  else if constexpr (el<V>::n == 3) return V{T(elem(a, 0)), T(elem(a, s)), T(elem(a, 2 * s))};
+  else return V{T(elem(a, 0)), T(elem(a, s)), T(elem(a, 2 * s)), T(elem(a, 3 * s))};
+}
+template <class V, class A, class B, class... R>
+constexpr V mk(A a, B b, R... r) {
+  typedef typename el<V>::t T;
+  static_assert(el<A>::n + el<B>::n + (el<R>::n + ... + 0) == el<V>::n, "elements");
+  T e[4] = {};
+  int k = 0;
+  for (int i = 0; i < el<A>::n; i++) e[k++] = T(elem(a, i));
+  for (int i = 0; i < el<B>::n; i++) e[k++] = T(elem(b, i));
+  ([&] { for (int i = 0; i < el<R>::n; i++) e[k++] = T(elem(r, i)); }(), ...);
+  if constexpr (el<V>::n == 2) return V{e[0], e[1]};
+  else if constexpr (el<V>::n == 3) return V{e[0], e[1], e[2]};
+  else return V{e[0], e[1], e[2], e[3]};
+}
+#define float2(...) mk<float2>(__VA_ARGS__)
+#define float3(...) mk<float3>(__VA_ARGS__)
+#define float4(...) mk<float4>(__VA_ARGS__)
+#define half2(...) mk<half2>(__VA_ARGS__)
+#define half3(...) mk<half3>(__VA_ARGS__)
+#define half4(...) mk<half4>(__VA_ARGS__)
+#define int2(...) mk<int2>(__VA_ARGS__)
+#define int3(...) mk<int3>(__VA_ARGS__)
+#define int4(...) mk<int4>(__VA_ARGS__)
+#define uint2(...) mk<uint2>(__VA_ARGS__)
+#define uint3(...) mk<uint3>(__VA_ARGS__)
+#define uint4(...) mk<uint4>(__VA_ARGS__)
+#define uchar2(...) mk<uchar2>(__VA_ARGS__)
+#define uchar3(...) mk<uchar3>(__VA_ARGS__)
+#define uchar4(...) mk<uchar4>(__VA_ARGS__)
+#define ushort2(...) mk<ushort2>(__VA_ARGS__)
+#define ushort4(...) mk<ushort4>(__VA_ARGS__)
+
+template <class T, int C, int R> struct mat {
+  vec<T, R> columns[C];
+  mat() = default;
+  template <class... A> mat(A...);
+  vec<T, R> &operator[](int);
+  const vec<T, R> &operator[](int) const;
+};
+template <class T, int C, int R> vec<T, R> operator*(const mat<T, C, R> &, vec<T, C>);
+template <class T, int C, int R> vec<T, C> operator*(vec<T, R>, const mat<T, C, R> &);
+template <class T, int C, int R> mat<T, C, R> operator*(const mat<T, C, R> &, const mat<T, C, R> &);
+template <class T, int C, int R> mat<T, R, C> transpose(const mat<T, C, R> &);
+typedef mat<float, 2, 2> float2x2;
+typedef mat<float, 3, 3> float3x3;
+typedef mat<float, 4, 4> float4x4;
+typedef mat<half, 3, 3> half3x3;
+typedef mat<half, 4, 4> half4x4;
+
+// Overloads by type, as Apple's headers have them: a scalar beside a vector
+// is converted, and a mix of two scalar types is ambiguous there too.
+#define ALL(F, T) F(T) F(T##2) F(T##3) F(T##4)
+#define REAL(F) ALL(F, half) ALL(F, float)
+#define INTS(F) ALL(F, char) ALL(F, uchar) ALL(F, short) ALL(F, ushort) ALL(F, int) ALL(F, uint)
+#define VECS(F, T) F(T, T##2) F(T, T##3) F(T, T##4)
+#define A1(T) T abs(T);
+#define A2(T) T min(T, T); T max(T, T);
+#define A3(T) T clamp(T, T, T);
+REAL(A1) INTS(A1) REAL(A2) INTS(A2) REAL(A3) INTS(A3)
+#define R1(T) T fabs(T); T floor(T); T ceil(T); T round(T); T rint(T); T trunc(T); T fract(T); T sqrt(T); T rsqrt(T); \
+  T exp(T); T exp2(T); T log(T); T log2(T); T sin(T); T cos(T); T tan(T); T tanh(T); T asin(T); T acos(T); T atan(T); \
+  T saturate(T); T sign(T); T dfdx(T); T dfdy(T); T fwidth(T);
+#define R2(T) T pow(T, T); T powr(T, T); T fmod(T, T); T atan2(T, T); T step(T, T); T copysign(T, T); T fmin(T, T); T fmax(T, T);
+#define R3(T) T mix(T, T, T); T smoothstep(T, T, T); T fma(T, T, T);
+REAL(R1) REAL(R2) REAL(R3)
+#define I1(T) T clz(T); T ctz(T); T popcount(T);
+INTS(I1)
+#define G(T, V) T dot(V, V); T length(V); T length_squared(V); T distance(V, V); T distance_squared(V, V); V normalize(V); V reflect(V, V); V refract(V, V, T);
+VECS(G, half) VECS(G, float)
+half3 cross(half3, half3);
+float3 cross(float3, float3);
+template <class V> bool any(V);
+template <class V> bool all(V);
+template <class T, class C> T select(T, T, C);
+template <class T, class U> T as_type(U);
+void discard_fragment();
+float2 unpack_snorm2x16_to_float(uint);
+float4 unpack_snorm4x8_to_float(uint);
+float4 unpack_unorm4x8_to_float(uint);
+constexpr float M_PI_F = 3.14159265358979323846f, M_LN2_F = .69314718055994530942f;
+
+enum class access { sample, read, write, read_write };
+enum class filter { nearest, linear };
+enum class mip_filter { none, nearest, linear };
+enum class address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };
+enum class coord { normalized, pixel };
+enum class compare_func { never, less, less_equal, greater, greater_equal, always };
+enum class mem_flags { mem_none, mem_device, mem_threadgroup };
+void threadgroup_barrier(mem_flags);
+struct max_anisotropy { int n; constexpr max_anisotropy(int n) : n(n) {} };
+struct sampler { template <class... A> constexpr sampler(A...) {} };
+struct level { level(float); };
+struct bias { bias(float); };
+struct gradient2d { gradient2d(float2, float2); };
+struct gradient3d { gradient3d(float3, float3); };
+struct gradientcube { gradientcube(float3, float3); };
+#define TEXTURE(NAME, C, I)                                                    \
+  template <class T, access A = access::sample> struct NAME {                  \
+    template <class... O> vec<T, 4> sample(sampler, C, O...) const;            \
+    template <class... O> vec<T, 4> read(I, O...) const;                       \
+    template <class... O> void write(vec<T, 4>, I, O...) const;                \
+    uint get_width(uint = 0) const;                                            \
+    uint get_height(uint = 0) const;                                           \
+    uint get_depth(uint = 0) const;                                            \
+    uint get_array_size() const;                                               \
+    uint get_num_mip_levels() const;                                           \
+  };
+TEXTURE(texture2d, float2, uint2)
+TEXTURE(texture2d_array, float2, uint2)
+TEXTURE(texture3d, float3, uint3)
+TEXTURE(texturecube, float3, uint2)
+template <class T, access A = access::sample> struct depth2d {
+  template <class... O> T sample(sampler, float2, O...) const;
+  template <class... O> T sample_compare(sampler, float2, float, O...) const;
+  T read(uint2, uint = 0) const;
+  uint get_width(uint = 0) const;
+  uint get_height(uint = 0) const;
+};
+namespace metal {}

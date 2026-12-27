@@ -1,0 +1,655 @@
+"""Integration checks for a built site, on a machine with WebGPU and WebGL2.
+
+    python3 tests/tools/test_browser.py build/release/site
+"""
+
+import contextlib
+import math
+import statistics
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from browser import Browser, serve
+
+START_ERROR = "Frontline couldn't start. Reload to try again."
+
+
+def wait(page, condition, timeout=25):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if page.value(condition):
+            return
+        time.sleep(0.05)
+    raise AssertionError((condition, page.value("document.body?.innerText")))
+
+
+def check(page, url, query, expected, setup=""):
+    """Wait for a rendered frame, not just the result of the feature probe."""
+    script = page.call("Page.addScriptToEvaluateOnNewDocument", source=setup)
+    try:
+        page.call("Page.navigate", url=url + query)
+        wait(page, f"location.search === '{query}' && !!document.getElementById('splash')")
+        wait(page, "document.getElementById('splash')?.hidden || document.body?.dataset.status")
+        state = page.value("[document.body.dataset.gpu, document.body.dataset.status]")
+        files = page.value("performance.getEntriesByType('resource').map(e => e.name.split('/').pop())"
+                           ".filter(f => /\\.(data|wasm)$/.test(f)).sort()")
+        if expected is None:
+            assert state == [None, "1"] and not files, (query, state, files)
+            assert page.value("document.getElementById('message').textContent") == START_ERROR
+        else:
+            assert state == [expected, None], (query, state, page.value("document.body.innerText"))
+            names = ["models.data", "neu_gl.wasm" if expected == "webgl2" else "neu.wasm"]
+            assert files == names, (query, files)
+        print(query or "(default)", "->", expected or "error as expected")
+    finally:
+        page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
+
+
+def error_handling(page, url):
+    """Only a game failure should bring back the splash or change the exit status."""
+    page.value("""(() => {
+        window.dispatchEvent(new ErrorEvent('error', {message: 'Unrelated script error'}));
+        window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {
+            promise: Promise.resolve(), reason: Error('Unrelated extension error')
+        }));
+        Module.printErr('Error: diagnostic only');
+    })()""")
+    assert page.value("document.getElementById('splash').hidden && !document.body.dataset.status")
+    page.value("Module.onExit(7)")
+    assert page.value("document.body.dataset.status") == "7"
+    assert page.value("document.getElementById('message').textContent") == "Frontline stopped. Reload to try again."
+
+    # The packager awaits models.data separately from the Wasm download.
+    script = page.call("Page.addScriptToEvaluateOnNewDocument", source="""
+        const originalFetch = window.fetch;
+        window.fetch = (file, ...args) => String(file).endsWith('models.data')
+            ? Promise.resolve(new Response(null, {status: 503})) : originalFetch(file, ...args);
+    """)
+    try:
+        page.call("Page.navigate", url=url + "?gpu=webgl2")
+        wait(page, "location.search === '?gpu=webgl2' && document.body?.dataset.status === '1'")
+        assert page.value("document.getElementById('message').textContent") == START_ERROR
+    finally:
+        page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
+
+
+def key(page, code):
+    for kind in ("keyDown", "keyUp"):
+        page.call("Input.dispatchKeyEvent", type=kind, code=code)
+
+
+def check_separators(page):
+    text = page.value("document.title + ' ' + document.getElementById('overlay').innerText")
+    assert not any(mark in text for mark in ("--", "–", "—", "·")), text
+
+
+def controls(page, radiance=False):
+    key(page, "Enter")
+    if radiance:
+        wait(page, "document.body.innerText.includes('GL NR')")
+        for code, mode in [("KeyH", "GL NRT"), ("KeyY", "GL NR "), ("KeyH", "GL NRM")]:
+            key(page, code)
+            wait(page, f"document.body.innerText.includes('{mode}')")
+        for number, label in [(1, "GL NN"), (2, "GL NR")]:
+            key(page, f"Digit{number}")
+            wait(page, f"document.body.innerText.includes('{label}')")
+    key(page, "KeyP")
+    wait(page, "document.body.innerText.includes('NPCs frozen')")
+    assert page.value("!document.body.innerText.includes(document.getElementById('version').textContent)")
+    check_separators(page)
+    # The scoreboard may move to its own row, but must never cover ammo.
+    assert page.value("""(() => {
+        const labels = [...document.querySelectorAll('#overlay .text')];
+        const label = text => labels.find(v => v.textContent.includes(text) && v.offsetWidth);
+        const panel = node => node.parentElement.getBoundingClientRect();
+        const heading = label('12 / 12');
+        const ammo = panel(heading), score = panel(label('BLUE')), metrics = panel(label('FPS'));
+        const range = document.createRange();
+        range.selectNodeContents(heading);
+        return range.getBoundingClientRect().right < ammo.right && ammo.right <= metrics.left &&
+               (score.top >= ammo.bottom ||
+               (score.left >= ammo.right && score.right <= metrics.left));
+    })()"""), "clipped ammo or overlapping HUD panels"
+    for button in ("right", "left"):
+        for kind in ("mousePressed", "mouseReleased"):
+            page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button=button, clickCount=1)
+        time.sleep(.2)
+    wait(page, "document.body.innerText.includes('11 / 12')")
+    key(page, "KeyP")
+    wait(page, "document.body.innerText.includes('P Freeze NPCs')")
+
+
+def click_stage(page):
+    for kind in ("mousePressed", "mouseReleased"):
+        page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
+
+
+def pointer_capture(page, url, backend, retry):
+    """Require the trusted mouse gesture, including on a retry and after Esc."""
+    setup = """
+        const request = Element.prototype.requestPointerLock;
+        window.requests = [];
+        Element.prototype.requestPointerLock = function() {
+            requests.push(window.event?.type);
+            if (window.denyFirst && requests.length === 1)
+                return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+            return request.call(this);
+        };
+    """
+    check(page, url, f"?gpu={backend}&fps=30&--tier&high&--neural-radiance", backend,
+          setup + f"window.denyFirst = {int(retry)};")
+    menu_pacing(page, "30")
+    assert page.value("requests.length === 0 && !document.pointerLockElement")
+    locked = "document.pointerLockElement === document.getElementById('stage')"
+    click_stage(page)
+    wait(page, "document.body.innerText.includes('12 / 12')")
+    if retry:
+        wait(page, "!document.getElementById('mouseHint').hidden")
+        assert page.value("requests") == ["mousedown"]
+        click_stage(page)
+    wait(page, locked)
+    key(page, "KeyP")
+    wait(page, "document.body.innerText.includes('NPCs frozen')")
+    click_stage(page)
+    assert page.value(locked)
+    assert page.value("requests") == ["mousedown"] * (1 + retry)
+    # Esc is normally consumed by the browser. Test the resulting loss of
+    # lock independently of the keydown path used by some browsers.
+    page.value("document.exitPointerLock()")
+    wait(page, "!document.pointerLockElement && document.body.innerText.includes('On - Locked')")
+    click_stage(page)
+    wait(page, locked)
+    key(page, "Escape")
+    wait(page, "!document.pointerLockElement && document.body.innerText.includes('On - Locked')")
+    assert page.value("requests") == ["mousedown"] * (2 + retry)
+
+
+def pointer_fallback(page, url, backend, denial):
+    """A browser can expose pointer lock and then refuse to grant it."""
+    check(page, url, f"?gpu={backend}&fps=30&--tier&high&--neural-radiance", backend, denial + """
+        const denied = Element.prototype.requestPointerLock;
+        window.requests = 0;
+        Element.prototype.requestPointerLock = () => { requests++; return denied(); };
+    """)
+    key(page, "Enter")
+    wait(page, "document.body.innerText.includes('12 / 12') || document.body.dataset.status")
+    key(page, "KeyP")
+    wait(page, "document.body.innerText.includes('NPCs frozen') || document.body.dataset.status")
+    assert page.value("document.getElementById('splash').hidden"), page.value("document.body.innerText")
+    wait(page, "document.getElementById('mouseHint')?.hidden === false")
+    click_stage(page)
+    wait(page, "document.body.innerText.includes('11 / 12')")
+    wait(page, "document.body.innerText.includes('Hold Shift')")
+    time.sleep(.3)
+    click_stage(page)
+    wait(page, "document.body.innerText.includes('10 / 12')")
+    assert page.value("requests === 2 && !document.pointerLockElement")
+    key(page, "Escape")
+    wait(page, "document.body.innerText.includes('On - Locked')")
+    assert page.value("document.getElementById('mouseHint').hidden && !document.body.dataset.status")
+    # Resuming starts a fresh pair of attempts, even after two denials.
+    click_stage(page)
+    wait(page, "requests === 3 && document.body.innerText.includes('Click to retry')")
+    click_stage(page)
+    wait(page, "requests === 4 && document.body.innerText.includes('Hold Shift')")
+
+
+def fixture_damage(page, url):
+    """Fire through the normal input path. Compare the world and final canvas."""
+    setup = """
+        const gl = WebGL2RenderingContext.prototype, draw = gl.drawArraysInstanced;
+        gl.drawArraysInstanced = function(...args) {
+            draw.apply(this, args);
+            if (!window.camera && args[2] === 36) {
+                const program = this.getParameter(this.CURRENT_PROGRAM);
+                const p = this.getUniformLocation(program, 'p');
+                const pitch = this.getUniformLocation(program, 'p[3]');
+                window.camera = () => [...this.getUniform(program, p), this.getUniform(program, pitch)[0]];
+                const feet = this.getUniformLocation(program, 'feet[0]');
+                window.firstActor = () => [...this.getUniform(program, feet)];
+            }
+            if (args[2] === 36) {
+                const program = this.getParameter(this.CURRENT_PROGRAM);
+                const projection = this.getUniformLocation(program, 'projection');
+                if (this.getUniform(program, projection) === 0) {
+                    window.roomSize = Array.from(this.getParameter(this.VIEWPORT)).slice(2);
+                    window.solids = args[3];
+                    window.debris = 0;
+                    window.rotor = i => [...this.getUniform(program, this.getUniformLocation(program, 'rotors['+i+']'))];
+                    if (window.probe?.raw) measure(this, ...window.roomSize);
+                }
+            }
+            if (args[2] === 48 * 36) {
+                window.debris = args[3];
+                const program = this.getParameter(this.CURRENT_PROGRAM);
+                const mirror = this.getUniform(program, this.getUniformLocation(program, 'mirrored'));
+                if (this.getParameter(this.VIEWPORT).slice(2).join() === '1920,1080' &&
+                    this.isEnabled(this.BLEND) && this.getParameter(this.BLEND_SRC_RGB) === this.ONE)
+                    window.passes[mirror ? 'debrisMirror' : 'debris'] = true;
+            }
+        };
+        const triangle = gl.drawArrays;
+        const locate = gl.getUniformLocation, set = gl.uniform1i;
+        const names = new WeakMap();
+        window.passes = {};
+        gl.getUniformLocation = function(program, name) {
+            const loc = locate.call(this, program, name);
+            if (loc) names.set(loc, name);
+            return loc;
+        };
+        gl.uniform1i = function(loc, value) {
+            if (value === 1 && names.has(loc)) window.passes[names.get(loc)] = true;
+            return set.call(this, loc, value);
+        };
+        // A local shot draws smoke behind the rifle, then the remaining
+        // particles against its depth, then the transparent sight.
+        const elements = gl.drawElements;
+        let phase = 0;
+        gl.drawElements = function(...args) {
+            elements.apply(this, args);
+            if (phase === 1 && args[3] === 0) phase = 2;
+            if (args[3] > 0) {
+                if (phase === 3) window.passes.burst = true;
+                phase = 0;
+                if (window.probe?.reload) {
+                    const program = this.getParameter(this.CURRENT_PROGRAM);
+                    const pose = this.getUniform(program, this.getUniformLocation(program, 'p[3]'));
+                    if (pose[3] >= .44 && pose[3] <= .56) window.probe.reload = false;
+                }
+            }
+        };
+        window.filtered = 0;
+        gl.drawArrays = function(...args) {
+            triangle.apply(this, args);
+            if (args[0] === this.TRIANGLES && args[2] === 5 * 6) phase = 1;
+            if (phase === 2 && args[1] === 5 * 6 && args[2] === 27 * 6 &&
+                this.getParameter(this.BLEND_SRC_RGB) === this.ONE &&
+                this.getParameter(this.DEPTH_TEST) && !this.getParameter(this.DEPTH_WRITEMASK))
+                phase = 3;
+            if (args[0] === this.POINTS && args[2] === 320 * 180)
+                window.passes.floorRays = true;
+            if (args[2] === 3 && !window.filtered) {
+                const program = this.getParameter(this.CURRENT_PROGRAM);
+                const op = this.getUniformLocation(program, 'operation');
+                if (op && this.getUniform(program, op) === 0) window.filtered++;
+            }
+            if (window.probe && !window.probe.raw && !window.probe.reload &&
+                args[2] === 3 && !this.getParameter(this.FRAMEBUFFER_BINDING))
+                measure(this, this.drawingBufferWidth, this.drawingBufferHeight);
+        };
+        function measure(ctx, width, height) {
+            const scale = width / 640;
+            const size = window.probe.size * scale, dy = window.probe.dy * scale;
+            const hdr = window.probe.raw && ctx.getFramebufferAttachmentParameter(ctx.FRAMEBUFFER,
+                ctx.COLOR_ATTACHMENT0, ctx.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE) === ctx.FLOAT;
+            const pixels = hdr ? new Float32Array(size * size * 4) : new Uint8Array(size * size * 4);
+            const dx = window.probe.dx * scale;
+            ctx.readPixels((width-size)/2+dx, (height-size)/2+dy, size, size, ctx.RGBA,
+                           hdr ? ctx.FLOAT : ctx.UNSIGNED_BYTE, pixels);
+            // Compare either path on the packed light scale used by the original probes.
+            if (hdr) for (let i=0; i<pixels.length; i++) pixels[i]=127.5*Math.sqrt(pixels[i]);
+            let sum = 0;
+            for (let i=0; i<pixels.length; i+=4) sum += pixels[i]+pixels[i+1]+pixels[i+2];
+            window.brightness = sum / (3*size*size);
+            if (window.probe.raw && size === 40) {
+                window.wall = [];
+                for (let i=0; i<pixels.length; i+=4)
+                    window.wall.push(pixels[i]+pixels[i+1]+pixels[i+2]);
+            }
+            window.probe = null;
+        }
+    """
+
+    def start(capture=True):
+        policy = "" if capture else "Element.prototype.requestPointerLock = undefined;"
+        check(page, url, "?gpu=webgl2&--tier&low&--neural-radiance", "webgl2", setup + policy)
+        assert page.value("window.roomSize") == [640, 360]
+        key(page, "Enter")
+        wait(page, "!!document.pointerLockElement" if capture else "!document.getElementById('mouseHint').hidden")
+        wait(page, "document.body.innerText.includes('GL NR')")
+        key(page, "KeyP")
+        wait(page, "document.body.innerText.includes('NPCs frozen')")
+
+    def walk(code, target):
+        page.call("Input.dispatchKeyEvent", type="keyDown", code=code)
+        try:
+            wait(page, target, timeout=6)
+        finally:
+            page.call("Input.dispatchKeyEvent", type="keyUp", code=code)
+        time.sleep(.1)
+
+    def brightness(size, dy=0, raw=False, dx=0, reload=False):
+        page.value(f"window.probe = {{size:{size},dy:{dy},dx:{dx},raw:{int(raw)},reload:{int(reload)}}}")
+        wait(page, "window.probe === null")
+        return page.value("window.brightness")
+
+    def aim(x, z, height):
+        px, pz, sx, sz, pitch = page.value("camera()")
+        bearing = math.atan2(x - px, z - pz) - math.atan2(sx, sz)
+        elevation = math.atan2(height - 1.5, math.hypot(x - px, z - pz))
+        dx = round(math.degrees(bearing) / .08)
+        dy = round(math.degrees(math.asin(pitch) - elevation) / .08)
+        page.value("document.getElementById('stage').dispatchEvent(new MouseEvent('mousemove',"
+                   f"{{movementX:{dx}, movementY:{dy}, bubbles:true}}))")
+        wait(page, f"Math.abs(camera()[4] - ({math.sin(elevation)})) < .002")
+
+    def shoot(remaining):
+        for kind in ("mousePressed", "mouseReleased"):
+            page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
+        wait(page, f"document.body.innerText.includes('{remaining:02} / 12')")
+        time.sleep(.4)  # allow recoil and flash to settle
+
+    start()
+    # Face the blue spawn wall. The support arm used to fill the left
+    # half of the view at the bottom of the magazine pull.
+    aim(0, -16.4, 1.5)
+    clear = brightness(24, dx=-200)
+    shoot(11)
+    assert page.value("passes.burst"), "missing weapon-depth flash before the optic"
+    key(page, "KeyR")
+    wait(page, "document.body.innerText.includes('RELOADING')")
+    during = brightness(24, dx=-200, reload=True)
+    assert abs(clear - during) < 12, ("sleeve obscures the wall during reload", clear, during)
+    wait(page, "document.body.innerText.includes('12 / 12')")
+
+    aim(0, -16.4, 2.83)
+    wall = brightness(40, -105, raw=True)
+    pattern = page.value("window.wall")
+    assert brightness(6) > 200
+    shoot(11)
+    assert brightness(6) < 60
+    assert page.value("window.debris") == 1
+    assert page.value("passes.debris && passes.debrisMirror"), "missing full-resolution debris pass"
+    # The lamp illuminates this wall. Its paint should darken without
+    # changing the spatial pattern of the grain and lettering.
+    unlit = brightness(40, -105, raw=True)
+    correlation = statistics.correlation(pattern, page.value("window.wall"))
+    assert unlit < wall - 1, (wall, unlit)
+    assert correlation > .95, ("lamp replaced the wall material", correlation)
+
+    # Walk around the south spawn wall and into the workshop.
+    aim(0, 0, 1.5)
+    for code, target in [("KeyA", "camera()[0] < -4.4"), ("KeyW", "camera()[1] > -13.35"),
+                         ("KeyA", "camera()[0] < -10.2"), ("KeyW", "camera()[1] > -7.1")]:
+        walk(code, target)
+    assert page.value("window.filtered > 0"), "no temporal pass during camera motion"
+    aim(-12.05, -6.5 / .922, 1.51)
+    assert brightness(8) > 25
+    shoot(10)
+    cracked = brightness(80)
+    assert brightness(8) < 20 and cracked > 30, "first shot should crack a lit LCD"
+    shoot(9)
+    # The broken edges still catch light. Compare the same area across hits.
+    dark = brightness(80)
+    assert dark < .7 * cracked, (cracked, dark)
+    assert page.value("window.debris") >= 1, "the second hit should dislodge glass"
+    # Check the same surface before the two modes' different tone curves.
+    raw_dark = brightness(80, raw=True)
+    key(page, "Digit1")
+    wait(page, "document.body.innerText.includes('GL NN')")
+    assert brightness(80) < .7 * cracked
+    assert abs(brightness(80, raw=True) - raw_dark) < 1, "changing modes lost the LCD damage"
+    assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
+    # The long coolant face has 18 mm fins between the central risers.
+    # At this range a 40-pixel patch resolves several fins. Sampling only
+    # the distant lighting field used to merge them into one broad stripe.
+    key(page, "Digit2")
+    wait(page, "document.body.innerText.includes('GL NR')")
+    aim(page.value("camera()[0]"), 0, 1.5)
+    walk("KeyW", "camera()[1] > -2.85")
+    aim(-10.325, -1.6, 1.03)
+    brightness(40, raw=True)
+    samples = page.value("window.wall")
+    columns = [statistics.mean(samples[i::40]) for i in range(40)]
+    peaks = sum(a < b > c for a, b, c in zip(columns, columns[1:], columns[2:]))
+    assert peaks >= 3, ("coolant fins lost at close range", peaks, columns)
+
+    # A shattered case leaves the room mesh and produces 48 pieces.
+    start()
+    aim(0, 0, 1.5)
+    walk("KeyA", "camera()[0] < -4.3")
+    walk("KeyW", "camera()[1] > -6")
+    aim(-2.1, -2.3, .78)
+    before = page.value("solids")
+    for ammo in (11, 10, 9, 8):
+        shoot(ammo)
+    assert page.value("solids") == before - 1
+    assert page.value("debris") == 1
+    assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
+    # One hit tears the grille and a vane. A second stalls just this impeller.
+    start()
+    aim(0, 0, 1.5)
+    walk("KeyD", "camera()[0] > 4.3")
+    walk("KeyW", "camera()[1] > -5.35")
+    walk("KeyD", "camera()[0] > 6.09")
+    walk("KeyW", "camera()[1] > -.67")
+    aim(7.8, -.795, 1.35)
+    assert page.value("rotor(0)[1] > 0 && rotor(0)[2] < 0")
+    shoot(11)
+    assert page.value("rotor(0)[2] >= 0 && rotor(0)[3] === -1 && debris === 1")
+    aim(7.8, -.53, .86)
+    shoot(10)
+    wait(page, "rotor(0)[1] === 0 && rotor(0)[3] !== -1", timeout=4)
+    assert page.value("rotor(1)[1] > 0 && rotor(1)[2] < 0 && debris === 2")
+
+    # The gantry's lights have a separate circuit word from the ceiling.
+    aim(6.29, -2.26, 3.866)
+    lit = brightness(6)
+    shoot(9)
+    assert brightness(6) < .45 * lit and page.value("debris") == 3
+
+    # A direct hub hit breaks the other fan immediately. Test the rendered
+    # grille around it too, since the motor could stop behind an intact face.
+    aim(7.8, .795, 1.)
+    intact = brightness(96)
+    shoot(8)
+    wait(page, "rotor(1)[1] === 0 && rotor(1)[3] === -2", timeout=4)
+    broken = brightness(96)
+    assert broken < .85 * intact, ("intact grille after hub shot", intact, broken)
+    assert page.value("debris") == 4
+    shoot(7)
+    assert page.value("debris") == 4
+    assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
+
+    # Without capture, Shift allows repositioning. Ordinary mouse motion
+    # must still aim at the first teammate and let us shoot.
+    start(capture=False)
+    pitch = page.value("camera()[4]")
+    page.value("document.getElementById('stage').dispatchEvent(new MouseEvent('mousemove',"
+               "{movementY:100,shiftKey:true,bubbles:true}))")
+    brightness(4)
+    assert abs(page.value("camera()[4]") - pitch) < .002
+    x, z = page.value("firstActor()")
+    aim(x, z, .32)
+    wait(page, "passes.floorRays && passes.mirrored")
+    aim(x, z, 1.36)
+    shoot(11)
+    wait(page, "passes.floorCast && passes.fallen")
+    assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
+    # A key that is released with Command down never sends its keyup on macOS.
+    aim(0, 0, 1.5)
+    side = page.value("camera()[0]")
+    page.call("Input.dispatchKeyEvent", type="keyDown", code="KeyA")
+    wait(page, f"camera()[0] < {side} - .4", timeout=6)
+    page.call("Input.dispatchKeyEvent", type="keyDown", code="MetaLeft", key="Meta", modifiers=4)
+    page.call("Input.dispatchKeyEvent", type="keyUp", code="MetaLeft", key="Meta")
+    time.sleep(.3)
+    side = page.value("camera()[0]")
+    time.sleep(.5)
+    assert abs(page.value("camera()[0]") - side) < .02, "Command left a movement key down"
+
+
+def menu_pacing(page, initial="60"):
+    """Click the actual controls. A settings click must never start a round."""
+    def label(title, prop):
+        return f"Array.from(document.querySelectorAll('#overlay .text')).find(v=>v.textContent==='{title}').{prop}"
+
+    def selected(title):
+        return label(title, "parentElement.style.backgroundColor") + " === 'rgb(120, 255, 207)'"
+
+    def click(title):
+        rect = page.value(label(title, "getBoundingClientRect().toJSON()"))
+        for kind in ("mousePressed", "mouseReleased"):
+            page.call("Input.dispatchMouseEvent", type=kind, x=rect["x"] + 6, y=rect["y"] + 5,
+                      button="left", clickCount=1)
+
+    wait(page, "document.body.innerText.includes('V-Sync')")
+    check_separators(page)
+    version = page.value("document.querySelector('#splash #version').textContent")
+    assert version.startswith("v") and version in page.value("document.body.innerText"), version
+    assert page.value(selected(initial)), page.value("document.body.innerText")
+    assert not page.value("document.body.innerText.includes('No Sync')")
+    # Measure the rendered text, including any padding, against the button.
+    assert page.value("""(() => {
+        const labels = [...document.querySelectorAll('#overlay .text')];
+        const range = document.createRange();
+        const version = document.getElementById('version').textContent;
+        return [version, '30', '60', 'On - Locked', 'WASD', 'C', 'LMB', 'RMB', 'E', 'R', 'Esc'].every(title => {
+            const label = labels.find(v => v.textContent === title && v.offsetWidth);
+            const box = (title === version ? label : label.parentElement).getBoundingClientRect();
+            range.selectNodeContents(label);
+            const text = range.getBoundingClientRect();
+            return (title !== version || text.width <= box.width) &&
+                   Math.abs(text.x + text.width/2 - box.x - box.width/2) < 1.1 &&
+                   Math.abs(text.y + text.height/2 - box.y - box.height/2) < 1.1;
+        });
+    })()"""), "menu label off center"
+    click("On - Locked")
+    for target in ("60" if initial == "30" else "30", initial):
+        click(target)
+        wait(page, selected(target))
+        assert page.value("document.body.innerText.includes('Locked')")
+
+
+def compact_menu(page):
+    """The title and keys must clear the controls in a small letterboxed window."""
+    def resize(width, height):
+        page.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                  deviceScaleFactor=1, mobile=False)
+        wait(page, f"document.getElementById('overlay').offsetWidth === {width}")
+
+    resize(640, 420)
+    assert page.value("""(() => {
+        const labels = [...document.querySelectorAll('#overlay .text')];
+        const options = labels.find(v => v.textContent === '30').parentElement.parentElement;
+        const title = labels.find(v => v.textContent.startsWith('F R O N T'));
+        const last = labels.find(v => v.textContent === 'Pause');
+        return title.getBoundingClientRect().top > options.getBoundingClientRect().bottom &&
+               last.getBoundingClientRect().right <= document.getElementById('overlay').getBoundingClientRect().right;
+    })()"""), "menu overlaps or clips at small sizes"
+    menu_pacing(page)
+    resize(960, 540)
+
+
+def main(site):
+    with contextlib.ExitStack() as stack:
+        server = stack.enter_context(serve(site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        page = Browser("about:blank", size=(960, 540))
+        stack.callback(page.close)
+        no_gpu = "Object.defineProperty(navigator,'gpu',{value:undefined});"
+        check(page, url, "", "webgpu")
+        menu_pacing(page)
+        compact_menu(page)
+        controls(page)
+        error_handling(page, url)
+        check(page, url, "?gpu=webgpu", "webgpu")
+        check(page, url, "?gpu=auto", "webgpu")
+        check(page, url, "?gpu=webgl2&--tier&low", "webgl2",
+              "Object.defineProperty(navigator,'gpu',{get(){throw Error('Unexpected WebGPU probe')}});")
+        assert page.value("document.querySelector('canvas').width") == 1920
+        menu_pacing(page)
+        compact_menu(page)
+        controls(page, radiance=True)
+        assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+        pointer_capture(page, url, "webgl2", False)
+        pointer_capture(page, url, "webgpu", True)
+        pointer_fallback(page, url, "webgl2", """
+            Element.prototype.requestPointerLock = () => Promise.reject(new DOMException(
+                "If you see this error we have a bug. Please report this bug to chromium.", "UnknownError"));
+        """)
+        pointer_fallback(page, url, "webgpu", """
+            Element.prototype.requestPointerLock = () => { throw new DOMException("Blocked", "SecurityError"); };
+        """)
+        fixture_damage(page, url)
+        check(page, url, "?gpu=webgl2&fps=30&--neural-radiance", "webgl2", """
+            const proto = WebGL2RenderingContext.prototype, draw = proto.drawArrays;
+            const parameter = proto.getParameter;
+            proto.getParameter = function(p) {
+                if (p === 0x8fbb && window.disjoint) return true;
+                return parameter.call(this, p);
+            };
+            window.draws = [];
+            proto.drawArrays = function(...args) {
+                if (args[2] === 3 && !this.getParameter(this.FRAMEBUFFER_BINDING))
+                    window.draws.push(performance.now());
+                return draw.apply(this, args);
+            };
+        """)
+        menu_pacing(page, "30")
+        controls(page, radiance=True)
+        gpu_time = r"/\nGPU\n\d+ ms/.test(document.body.innerText)"
+        no_time = r"document.body.innerText.includes('\nGPU\n-')"
+        if page.value("""!!document.querySelector('canvas').getContext('webgl2')
+                          .getExtension('EXT_disjoint_timer_query_webgl2')"""):
+            wait(page, gpu_time)
+            page.value("window.disjoint = true")
+            wait(page, no_time)
+            page.value("window.disjoint = false")
+            wait(page, gpu_time)
+        else:
+            assert page.value(no_time)
+        # Check the rate ceiling without requiring a particular GPU speed.
+        wait(page, "draws.length >= 30")
+        assert page.value("draws.at(-1)-draws.at(-20) > 550"), page.value("draws")
+        # The RGBA8 path must still render with shadow maps and reflections
+        # when half-float framebuffers and anisotropic filtering are unavailable.
+        check(page, url, "?gpu=webgl2&--tier&medium&--neural-radiance", "webgl2", """
+            const gl = WebGL2RenderingContext.prototype, ext = gl.getExtension;
+            gl.getExtension = function(name) {
+                return /color_buffer_(half_)?float|disjoint_timer_query|texture_filter_anisotropic/i.test(name) ? null : ext.call(this, name);
+            };
+        """)
+        controls(page, radiance=True)
+        assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+        assert page.value(no_time), "timing should be unavailable without the GPU extension"
+        # A driver rejecting the larger shader still has the material network.
+        check(page, url, "?gpu=webgl2", "webgl2", """
+            const proto = WebGL2RenderingContext.prototype, source = proto.shaderSource;
+            proto.shaderSource = function(shader, text) {
+                return source.call(this, shader, text.includes('#define RADIANCE') ? 'broken' : text);
+            };
+        """)
+        controls(page)
+        assert page.value("document.body.innerText.includes('GL NN')")
+        check(page, url, "", "webgl2", no_gpu)
+        check(page, url, "?gpu=auto", "webgl2", "delete WebAssembly.Suspending;")
+        check(page, url, "?gpu=auto&--no-neural", "webgl2", "navigator.gpu.requestAdapter=async()=>null;")
+        check(page, url, "?gpu=auto", "webgl2", "navigator.gpu.requestAdapter=async()=>({features:new Set()});")
+        check(page, url, "", "webgl2", "navigator.gpu.requestAdapter=async()=>{throw Error('denied')};")
+        # A rejection after the capability probe requires a new canvas. The
+        # reload must keep the URL and reach a frame without retrying forever.
+        check(page, url, "?gpu=auto&--tier&low", "webgl2",
+              "GPUAdapter.prototype.requestDevice=async()=>{throw Error('device unavailable')};")
+        # A stalled driver can leave an unresolved promise without an error.
+        check(page, url, "?gpu=auto&fps=30", "webgl2",
+              "GPUAdapter.prototype.requestDevice=()=>new Promise(()=>{});")
+        menu_pacing(page, "30")
+        check(page, url, "?gpu=webgpu", None, no_gpu)
+        check(page, url, "?gpu=invalid", None)
+        check(page, url, "?gpu=webgl2&fps=invalid", None)
+        check(page, url, "?gpu=auto&gpu=webgl2", None)
+        check(page, url, "?gpu=auto", None, no_gpu + "HTMLCanvasElement.prototype.getContext=()=>null;")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())

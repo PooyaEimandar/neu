@@ -1,0 +1,2 @@
+embedded at build time
+second line

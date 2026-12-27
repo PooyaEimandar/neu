@@ -1,0 +1,79 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.preset }})
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [release, sanitize]
+    env:
+      GPU_TESTS: '^neu_metal_tests\.|^neu_player_tests\.metal::'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Ninja
+        run: command -v ninja || brew install ninja
+      - name: Build
+        run: |
+          cmake --preset ${{ matrix.preset }} -DNEU_BUILD_PROOFS=OFF
+          cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --no-tests=error -j "$(sysctl -n hw.ncpu)" -E "$GPU_TESTS"
+      # The runner's GPU is a virtual one, which may lack what these need. Remove
+      # continue-on-error once they have passed there.
+      - name: Test on the GPU
+        continue-on-error: true
+        run: ctest --preset ${{ matrix.preset }} --no-tests=error -R "$GPU_TESTS"
+
+  proofs:
+    name: Proofs
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install CBMC
+        run: brew install cbmc
+      - name: Prove
+        run: python3 tools/prove.py
+
+  browser:
+    name: Browser
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install browser toolchain
+        run: |
+          command -v ninja || brew install ninja
+          command -v emcmake || brew install emscripten
+      - name: Build both browser renderers
+        run: |
+          cmake --preset release -DNEU_BUILD_BROWSER=ON -DNEU_BUILD_PROOFS=OFF \
+            -DNEU_BUILD_TESTS=OFF -DNEU_BUILD_BENCH=OFF \
+            "-DNEU_BROWSER_MODELS=$PWD/assets/arena/browser"
+          cmake --build --preset release --target app_browser
+      # They need WebGPU with 16-bit floats and WebGL2, and a GPU that keeps up.
+      # Remove continue-on-error once they have passed on the runner.
+      - name: Check the page in Chrome
+        continue-on-error: true
+        run: python3 tests/tools/test_browser.py build/release/site
