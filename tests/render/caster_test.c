@@ -74,7 +74,8 @@ NEU_TEST(caster_rows_turn_with_the_fighter)
 	CHECK_OK(neu_caster_load(&net, neu_embedded_caster_neuc(), &err), &err);
 	memcpy(turned, pose, sizeof(turned));
 	turned[7] = -1.0F;
-	/* The way to the camera is in the pose, and no shadow follows it. */
+	/* Neither the head scan clock nor the camera should move the shadow. */
+	turned[54] = 0.95F;
 	turned[56] = 2.0F;
 	turned[57] = -0.1F;
 	neu_caster_rows(a, &net, pose);

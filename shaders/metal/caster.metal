@@ -75,13 +75,15 @@ inline float casterStanding(float2 at,float height,CasterLight l,constant Caster
 inline float casterFallen(float2 at,float2 root,int slot,depth2d<float> depth) {
     constexpr sampler s(filter::linear,address::clamp_to_edge,compare_func::less_equal);
     float2 x=root+at,pos=.5f+float2(.5f,-.5f)*shadowCoord(float3(x.x,0,x.y),root);
-    if(dot(at,at)>2.1f || any(pos<0) || any(pos>1))return 1;
+    if(any(pos<0) || any(pos>1))return 1;
+    // Two staggered rings follow the actual silhouette, including detached
+    // parts. Fade at the tile edge instead of cutting off extended limbs.
     float lit=0;
-    for(int j=0;j<6;j++){
-        float2 offset=rotate2(float2(.021f,0),float(j)*1.0472f);
+    for(int j=0;j<12;j++){
+        float2 offset=rotate2(float2(j%2==0?.011f:.035f,0),float(j)*.523599f);
         lit+=depth.sample_compare(s,(float2(slot%3,slot/3)+clamp(pos+offset,.008f,.992f))*float2(85,128)/256.f,.997f);
     }
-    return (.45f+.55f*lit/6)*(1-.43f*exp(-dot(at,at)*5.f));
+    return mix(.22f+.78f*lit/12,1.f,smoothstep(.91f,1.f,2*max(abs(pos.x-.5f),abs(pos.y-.5f))));
 }
 
 // One tile. p is the Actor, room the world's arguments. args: the fighter's

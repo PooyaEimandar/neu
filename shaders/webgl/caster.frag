@@ -9,15 +9,15 @@ uniform bool fallen;
 uniform highp sampler2DShadow fallenDepth;
 float fallenShare(vec2 at) {
     vec2 uv=.5+vec2(.5,-.5)*shadowCoord(vec3(root.x+at.x,0,root.y+at.y),root);
-    if(dot(at,at)>2.1 || any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return 1.;
+    if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return 1.;
     vec2 tile=floor(gl_FragCoord.xy/80.);
     float lit=0.;
-    for(int j=0;j<6;j++) {
-        vec2 offset=rotate2(vec2(.021,0),float(j)*1.0472);
+    for(int j=0;j<12;j++) {
+        vec2 offset=rotate2(vec2(j%2==0?.011:.035,0),float(j)*.523599);
         vec2 tap=(tile+clamp(uv+offset,.008,.992))*vec2(85,128)/256.;
         lit+=texture(fallenDepth,vec3(tap,.997));
     }
-    return (.45+.55*lit/6.)*(1.-.43*exp(-dot(at,at)*5.));
+    return mix(.22+.78*lit/12.,1.,smoothstep(.91,1.,2.*max(abs(uv.x-.5),abs(uv.y-.5))));
 }
 out vec4 shadow;
 vec4 bend(vec4 x) { return max(x,.0625*x); }

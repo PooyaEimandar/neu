@@ -110,6 +110,10 @@ void neu_caster_rows(struct neu_caster_row out[NEU_CASTER_LIGHTS],
 
 	/* The stance is the same for all five. */
 	memcpy(stance, pose + 38, 18 * sizeof(float));
+	/* Training records have zero head scan (tick zero). Its near-zero
+	 * training variance amplifies the live clock and saturates the net.
+	 * Keep the animation on the mesh and the trained input here. */
+	stance[54 - 38] = 0.0F;
 	memcpy(stance + 18, pose + 58, 2 * sizeof(float));
 	memcpy(common, net->first_bias, sizeof(common));
 	layer(common, stance, net->first[0], NEU_CASTER_STANCE,

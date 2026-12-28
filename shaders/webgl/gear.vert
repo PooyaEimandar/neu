@@ -349,7 +349,10 @@ void main() {
     } else kiln(v,n,int(bindPose.w));
     if(floorCast) {
         v.y-=p[4].w;
-        gl_Position=vec4(shadowCoord(v,p[1].xy)*vec2(1,-1),1.-2.*v.y/3.,1.);
+        // Match the fallen mesh projection in fighters.metal.
+        float depth=1.-2.*v.y/3.;
+        v.y=max(0.,v.y-.35);
+        gl_Position=vec4(shadowCoord(v,p[1].xy)*vec2(1,-1),depth,1.);
     } else {
         vec3 clip=rigClip(v);
         gl_Position=vec4(clip.x,-clip.y,2.*clip.z-1.,1.);
