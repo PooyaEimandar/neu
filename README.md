@@ -1,6 +1,6 @@
 # Neu
 
-Neu is a C23 rendering engine. Its first game, **Frontline**, is a 3v3 first-person shooter with destructible cover, dynamic lighting and five routes through an industrial arena. Play on macOS with Metal or WebGPU, or run the same game in a browser with WebAssembly and either WebGPU or WebGL2.
+Neu is a rendering engine. Its first game, **Frontline**, is a 3v3 first-person shooter with destructible cover, dynamic lighting and five routes through an industrial arena. Play on macOS with Metal or WebGPU, or run the same game in a browser with WebAssembly and either WebGPU or WebGL2.
 
 [Dev journey](https://pooya.ai/notes/neu) · [Build and test](docs/build.md) · [Play and controls](docs/play.md) · [Browser setup](docs/browser.md) · [Train the models](docs/training.md)
 
