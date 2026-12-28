@@ -186,7 +186,14 @@ def pointer_fallback(page, url, backend, denial):
     click_stage(page)
     wait(page, "document.body.innerText.includes('11 / 12')")
     wait(page, "document.body.innerText.includes('Hold Shift')")
-    time.sleep(.3)
+    # A slow GPU can leave the simulation inside the eight-tick cooldown
+    # after 300 ms of wall time. Two clock changes guarantee a full game
+    # second even if the first shot landed just before a second boundary.
+    clock = r"""(() => {
+        const [, minutes, seconds] = document.body.innerText.match(/\b(\d+):(\d\d)\b/);
+        return Number(minutes) * 60 + Number(seconds);
+    })()"""
+    wait(page, f"{clock} <= {page.value(clock) - 2}")
     click_stage(page)
     wait(page, "document.body.innerText.includes('10 / 12')")
     assert page.value("requests === 2 && !document.pointerLockElement")
@@ -210,6 +217,8 @@ def fixture_damage(page, url):
                 const program = this.getParameter(this.CURRENT_PROGRAM);
                 const p = this.getUniformLocation(program, 'p');
                 const pitch = this.getUniformLocation(program, 'p[3]');
+                const readout = this.getUniformLocation(program, 'readout');
+                window.gameTick = () => this.getUniform(program, readout)[0];
                 window.camera = () => [...this.getUniform(program, p), this.getUniform(program, pitch)[0]];
                 const feet = this.getUniformLocation(program, 'feet[0]');
                 window.firstActor = () => [...this.getUniform(program, feet)];
@@ -356,7 +365,9 @@ def fixture_damage(page, url):
         for kind in ("mousePressed", "mouseReleased"):
             page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
         wait(page, f"document.body.innerText.includes('{remaining:02} / 12')")
-        time.sleep(.4)  # allow recoil and flash to settle
+        # The LCD clock wraps every 3600 ticks. Let recoil and flash settle
+        # for 0.4 seconds of simulation time, independent of rendering speed.
+        wait(page, f"(gameTick() - {page.value('gameTick()')} + 3600) % 3600 >= 24")
 
     start()
     # Face the blue spawn wall. The support arm used to fill the left
