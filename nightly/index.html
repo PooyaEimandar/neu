@@ -285,7 +285,7 @@ body[data-status] :is(#pad, #padOptions), .virtual :is(#playHint, #menuDetail, #
   <div id="splash">
     <h1 data-title="Frontline">Frontline</h1>
     <p id="message" role="status">Loading arena…</p>
-    <span id="version">v2026.12.28.39732</span>
+    <span id="version">v2026.12.28.48874</span>
   </div>
 </div>
 <script>
@@ -639,8 +639,10 @@ document.addEventListener('pointerlockchange', () => {
   if (!captureWanted) document.exitPointerLock();
 });
 
+const modelRevision = '?v=b1819933146df4ff4d4299a302690a0cdc0d6b1ccaf102a9130fe42835567835';
 var Module = {
   mobile: controller.mobile,
+  locateFile: (name, prefix) => name === 'models.data' ? name + modelRevision : prefix + name,
   bindMouse: panel => { optionsPanel = panel; },
   captureMouse,
   setStatus: (text) => {
@@ -704,8 +706,7 @@ var Module = {
   backend = await selectGPU(gpu ?? 'auto');
   document.body.dataset.gpu = backend;
   const gl = backend === 'webgl2';
-  if (!options.length || (gl && !options.some(s =>
-      ['--neural-radiance', '--neural-shading', '--no-neural'].includes(s))))
+  if (!options.some(s => ['--neural-radiance', '--neural-shading', '--no-neural'].includes(s)))
     options.push('--neural-radiance');
   if (controller.mobile) {
     if (!options.includes('--tier')) options.push('--tier', 'low');
@@ -723,7 +724,7 @@ var Module = {
   }));
   // Wait for the headers only. A missing program fails once, before
   // Emscripten can also report the same error during instantiation.
-  await Promise.all([program, load('models.js')]);
+  await Promise.all([program, load('models.js' + modelRevision)]);
   // Emscripten starts the model download in models.js and awaits it in preRun.
   // Catch that failure here without listening to unrelated browser promises.
   Module.preRun = Module.preRun.map(run => async (...args) => {
