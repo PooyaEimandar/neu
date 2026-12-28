@@ -141,6 +141,9 @@ struct player_hud_views {
 	struct round_hud round;
 	struct floor_plan plan;
 	struct player_view *reticle;
+#if PLAYER_WAKES_WITH_SCREEN
+	bool pad_zoom;
+#endif
 
 	/* The captions of the inspector's page. */
 	struct player_view *layer_top;
@@ -612,9 +615,6 @@ static void add_options(struct player_hud_views *v)
 	v->options = panel(v->panels,
 			   rect(0.0, 0.0, OPTIONS_WIDTH, OPTIONS_HEIGHT), INK,
 			   0.93, 13.0);
-#if PLAYER_WAKES_WITH_SCREEN
-	player_view_bind_mouse(v->options);
-#endif
 	add_pacing(v);
 	text(v->options, rect(16.0, 111.0, 244.0, 19.0),
 	     "OPTIONS    -    ARENA & RENDERER", 11.0, 0.51, MINT);
@@ -714,6 +714,10 @@ static void add_views(struct player_hud_views *v)
 	add_menu(v);
 	v->hint = text(v->panels, rect(0.0, 0.0, 750.0, 24.0), "", 13.0, 0.3,
 		       WHITE);
+#if PLAYER_WAKES_WITH_SCREEN
+	player_view_bind_mouse(v->options, v->menu, v->brand, v->hint.field,
+			       v->menu_hint.field);
+#endif
 	add_round(&v->round, v->panels);
 	add_plan(&v->plan, v->panels);
 	v->reticle = panel(v->view, rect(0.0, 0.0, 6.0, 6.0), 0, 0.45, 3.0);
@@ -787,11 +791,11 @@ static struct player_rect middle(struct player_size size)
 	return rect((size.width - w) * 0.5, (size.height - h) * 0.5, w, h);
 }
 
-/* At 490 points high the title clears the options by 14 points. The
- * letterboxed frame is always 16:9, so the keyboard row also fits. */
+/* At 490 points high the title clears the options by 14 points. Keep
+ * the same room across for the status panels on narrow mobile screens. */
 static double panel_scale(const struct player_hud_views *v)
 {
-	const double h = v->area.height;
+	const double h = min(v->area.height, round(v->area.width * 9.0 / 16.0));
 
 	return h > 0.0 ? min(1.0, h / 490.0) : 1.0;
 }
@@ -828,6 +832,9 @@ void player_hud_layout(struct player_hud *hud, player_layer_t layer)
 		return;
 	hud->last = size;
 	v->area = middle(size);
+#if PLAYER_WAKES_WITH_SCREEN
+	player_view_mobile_area(&v->area);
+#endif
 	player_view_fit(v->view, layer, v->area);
 	layout(v);
 }
@@ -849,6 +856,12 @@ void player_hud_inspector(struct player_hud *hud,
 
 void player_hud_sight(struct player_hud *hud, bool aiming)
 {
+#if PLAYER_WAKES_WITH_SCREEN
+	if (hud->views->pad_zoom != aiming) {
+		hud->views->pad_zoom = aiming;
+		player_view_pad_zoom(aiming);
+	}
+#endif
 	if (!aiming)
 		return;
 	player_view_hide(hud->views->reticle, true);
@@ -864,6 +877,11 @@ bool player_hud_option_at(enum player_mode *mode, struct player_pacing *pacing,
 			  struct player_point point)
 {
 	const struct player_hud_views *v = hud->views;
+#if PLAYER_WAKES_WITH_SCREEN
+	player_view_local_point(v->options, &point);
+	const double x = point.x;
+	const double y = point.y;
+#else
 	/* The views count from the lower left corner. */
 	const double up =
 		player_window_content_size(hud->window).height - point.y;
@@ -871,6 +889,7 @@ bool player_hud_option_at(enum player_mode *mode, struct player_pacing *pacing,
 	const double x = (point.x - v->area.x) / scale - OPTIONS_X;
 	const double y =
 		(up - v->area.y - v->area.height) / scale + OPTIONS_DOWN;
+#endif
 	u8 i;
 
 	if (!contains_point(rect(0.0, 0.0, OPTIONS_WIDTH, OPTIONS_HEIGHT), x,

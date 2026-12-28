@@ -69,6 +69,7 @@ jobs:
             --version "$version" --commit "$(git rev-parse HEAD)" --run "$SOURCE_RUN"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Tag the tested commit
+        id: tag
         if: github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ steps.stage.outputs.version }}
@@ -95,10 +96,12 @@ jobs:
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
       - name: Verify the public game and version on both channels
+        id: verify
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python3 tools/pages.py verify build/pages "$PAGE_URL"
       - name: Save the verified site for the next deployment
+        id: save
         run: |
           commit=$(git rev-parse HEAD)
           cp -R build/pages/. build/previous/
@@ -120,6 +123,7 @@ jobs:
       contents: write
     steps:
       - name: Publish release notes for the deployed tag
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

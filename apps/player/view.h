@@ -37,8 +37,17 @@ void player_view_fit(struct player_view *view, player_layer_t layer,
 void player_view_fit_group(struct player_view *view, double width,
 			   double height, double scale);
 #if PLAYER_WAKES_WITH_SCREEN
+/* On mobile the HUD fits inside the safe area of the full-screen image. */
+void player_view_mobile_area(struct player_rect *area);
 /* The browser may capture a click outside this panel before the next frame. */
-void player_view_bind_mouse(struct player_view *options);
+void player_view_bind_mouse(struct player_view *options,
+			    struct player_view *menu, struct player_view *brand,
+			    struct player_view *hint,
+			    struct player_view *detail);
+/* The page can enlarge the menu independently of the game on small screens. */
+void player_view_local_point(struct player_view *view,
+			     struct player_point *point);
+void player_view_pad_zoom(bool aiming);
 #endif
 /* Hide the view and let the layer alone fill the window. */
 void player_view_direct(struct player_view *view, struct SDL_Window *window,

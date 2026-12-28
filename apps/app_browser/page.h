@@ -8,6 +8,10 @@
 #define PAGE_CANVAS "#frame"
 #define PAGE_STAGE "#stage"
 
+/* Entry points called by the page's virtual controller. */
+void page_pad_key(int code, int down);
+void page_pad_aim(double dx, double dy);
+
 /*
  * Call @call at every refresh of the screen, before the frame loop goes on,
  * with the time of the refresh on the clock of player_now(). NULL ends that.

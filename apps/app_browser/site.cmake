@@ -24,6 +24,9 @@ file(SIZE "${SITE}/models.data" models)
 math(EXPR MEGABYTES "(${program} + ${models} + 500000) / 1000000")
 file(SIZE "${SITE}/neu_gl.wasm" gl_program)
 math(EXPR GL_MEGABYTES "(${gl_program} + ${models} + 500000) / 1000000")
+# Keep the controller in the page so old and new releases have the same file set.
+file(READ "${CMAKE_CURRENT_LIST_DIR}/controller.js" CONTROLLER_JS)
+file(READ "${CMAKE_CURRENT_LIST_DIR}/controller.css" CONTROLLER_CSS)
 configure_file("${PAGE}" "${SITE}/index.html" @ONLY)
 file(COPY_FILE "${ICON}" "${SITE}/icon.svg" ONLY_IF_DIFFERENT)
 

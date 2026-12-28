@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Neu - Frontline</title>
 <link rel="icon" href="icon.svg">
 <style>
@@ -46,12 +47,43 @@
     #splash h1 { animation: none; }
     #splash h1::after { display: none; }
   }
+@CONTROLLER_CSS@
 </style>
 </head>
 <body oncontextmenu="return false">
 <div id="stage">
   <canvas id="frame"></canvas>
   <div id="overlay" hidden></div>
+  <div id="padOptions">
+    <button id="padSwitch" type="button" role="switch" aria-checked="false" aria-controls="padHands" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8q4 0 5 6l1 5q0 5-6-1H8q-6 6-6 1l1-5q1-6 5-6Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg>
+      Virtual controller <span></span>
+    </button>
+    <div id="padHands" role="group" aria-label="Controller layout">
+      <button type="button" data-hand="left" aria-pressed="false">Left-handed</button>
+      <button type="button" data-hand="right" aria-pressed="true">Right-handed</button>
+    </div>
+  </div>
+  <div id="pad" role="group" hidden>
+    <button data-pad="crouch" aria-label="Crouch" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><circle cx="15" cy="4" r="2"/><path d="m8 13 4-6 3 4 5 1M8 13l7 2-2 6h4M8 13l-3 6H2"/></svg>
+    </button>
+    <button data-pad="fire" aria-label="Fire">
+      <svg viewBox="0 0 32 32"><path d="m8 21 11-11q4-4 9-6-2 5-6 9L11 24Zm-2 2 3 3m-5 0 2 2M18 11l3 3M6 16l6-6m4 16 5-5"/></svg>
+    </button>
+    <button id="padZoom" data-pad="zoom" aria-label="Zoom" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M2 12h5m10 0h5M12 2v5m0 10v5"/><circle cx="12" cy="12" r="1"/></svg>
+    </button>
+    <button data-pad="reload" aria-label="Reload">
+      <svg viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 19 16M20 4v6h-6M10 15v-5l2-2 2 2v5z"/></svg>
+    </button>
+    <button data-pad="gate" aria-label="Switch gates">
+      <svg viewBox="0 0 24 24"><path d="M5 21V3h14v18M3 21h4m10 0h4M5 6h14M5 9h14m-10 6 3-3 3 3m-3-3v7"/></svg>
+    </button>
+    <button data-pad="pause" aria-label="Pause">
+      <svg viewBox="0 0 24 24"><path d="M9 6v12m6-12v12" stroke-width="3.3"/></svg>
+    </button>
+  </div>
   <p id="mouseHint" role="status" hidden>Move the mouse to aim. Hold Shift to reposition the cursor.</p>
   <div id="splash">
     <h1 data-title="Frontline">Frontline</h1>
@@ -167,6 +199,7 @@ const progress = (what, bytes) => {
 /* Some embedded browsers expose pointer lock but reject the request.
    Handle both the event-only API and browsers that return a promise. */
 const stage = document.getElementById('stage');
+@CONTROLLER_JS@
 const mouseHint = document.getElementById('mouseHint');
 let captureWanted = false;
 let capturePending = false;
@@ -203,6 +236,8 @@ function requestCapture() {
 function captureMouse(active) {
   if (active === captureWanted) return;
   captureWanted = active;
+  controller.play(active);
+  if (active && controller.enabled) return;
   if (active) return requestCapture();
   attempts = 0;
   clearTimeout(hintTimer);
@@ -213,7 +248,7 @@ function captureMouse(active) {
 // The game consumes clicks on a later frame. Ask while the browser is
 // dispatching the original gesture, without swallowing the game event.
 stage.addEventListener('mousedown', event => {
-  if (!started || !splash.hidden || !optionsPanel) return;
+  if (controller.enabled || !started || !splash.hidden || !optionsPanel) return;
   if (captureWanted) {
     if (event.button === 0 || event.button === 2) requestCapture();
   } else if (event.button === 0 && !optionsPanel.hidden && !optionsPanel.contains(event.target)) {
@@ -231,6 +266,7 @@ document.addEventListener('pointerlockchange', () => {
 });
 
 var Module = {
+  mobile: controller.mobile,
   bindMouse: panel => { optionsPanel = panel; },
   captureMouse,
   setStatus: (text) => {
@@ -269,6 +305,7 @@ var Module = {
     stopWatching();
     document.getElementById('overlay').hidden = false;
     splash.hidden = true;
+    controller.ready();
   },
   printErr: (text) => console.warn(text),
   onAbort: (why) => fail(why),
@@ -307,6 +344,10 @@ var Module = {
   if (!options.length || (gl && !options.some(s =>
       ['--neural-radiance', '--neural-shading', '--no-neural'].includes(s))))
     options.push('--neural-radiance');
+  if (controller.mobile) {
+    if (!options.includes('--tier')) options.push('--tier', 'low');
+    if (!fps && !options.includes('--fps')) fps = '30';
+  }
   if (fps) options.push('--fps', fps);
   Module.arguments = options;
   await load('models.js');
