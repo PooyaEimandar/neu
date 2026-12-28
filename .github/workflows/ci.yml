@@ -5,8 +5,9 @@ on:
   push:
     branches: [main]
 
+# Supersede old PR builds, but give each merge its own build.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -27,6 +28,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
       - name: Install Ninja
         run: command -v ninja || brew install ninja
       - name: Build
@@ -59,13 +62,17 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          # Version.cmake needs commit times, including the first parent
+          # of a merge. Avoid downloading historical game assets.
+          fetch-depth: 0
+          filter: blob:none
       - name: Install browser toolchain
         run: |
           command -v ninja || brew install ninja
           command -v emcmake || brew install emscripten
       - name: Build both browser renderers
         run: |
-          version=$(SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" cmake -P cmake/Version.cmake)
+          version=$(cmake -P cmake/Version.cmake)
           cmake --preset release -DNEU_BUILD_BROWSER=ON -DNEU_BUILD_PROOFS=OFF \
             -DNEU_BUILD_TESTS=OFF -DNEU_BUILD_BENCH=OFF "-DNEU_VERSION=$version" \
             "-DNEU_BROWSER_MODELS=$PWD/assets/arena/browser"

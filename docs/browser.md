@@ -33,7 +33,7 @@ The browser menu has a **Virtual controller** switch before a round and when pau
 
 Drag anywhere on the movement half and lift to stop. Drag on the aiming half to look around. Each finger keeps its role across the middle of the screen. Hold the bullet button to fire and slide it to keep aiming.
 
-Tap the crouching figure beside Fire to toggle crouch. The crosshair toggles zoom, the circular arrow reloads and the gate button switches gates. Pause opens the menu.
+Tap the crouching figure beside Fire to toggle crouch. The crosshair toggles zoom and the circular arrow reloads. Pause opens the menu. The gates switch automatically.
 
 The game fills the mobile browser viewport even with the controller off. It scales the 16:9 image uniformly around the crosshair, cropping the top and bottom on wider screens or the sides on narrower ones. Landscape keeps more of the arena in view. The HUD and controls stay inside the safe area. Rotating the device keeps the same rendering resolution.
 
@@ -43,7 +43,11 @@ Mobile browsers start at **30 FPS** on the **Low** tier (640 × 360 world render
 
 [CI](../.github/workflows/ci.yml) tests each push to `main`, builds both browser renderers and validates their WebAssembly modules. [CD](../.github/workflows/cd.yml) deploys the successful build to [nightly](https://pooya.ai/neu/nightly/). Pull requests run CI without publishing.
 
-The loading screen and menu show the commit time in UTC as `vYYYY.MM.DD.S`. The month and day use two digits. `S` counts whole seconds since midnight without leading zeros. For example, `v2026.08.24.28696` means 07:58:16 UTC. Local builds use the configuration time unless you pass `-DNEU_VERSION=v2026.08.24.28696`. Clear the override with `-U NEU_VERSION`.
+The loading screen and menu show the version as `vYYYY.MM.DD.S`. The month and day use two digits. `S` counts whole seconds since midnight UTC without leading zeros. For example, `v2026.08.24.28696` means 07:58:16 UTC.
+
+Each merge to `main` uses the merge commit’s UTC time. If that time is equal to or earlier than the previous version on `main`, the version advances by one second. Rebuilding the same commit keeps its version. CI and CD read the full first-parent history to apply this rule.
+
+Local builds follow Git when you pull and rebuild. Source archives use configuration time. To pin a version, pass `-DNEU_VERSION=v2026.08.24.28696` to CMake. Clear the override with `-U NEU_VERSION`.
 
 ### Publish a release
 

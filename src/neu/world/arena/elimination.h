@@ -63,6 +63,13 @@ static inline bool neu_fighter_equal(const struct neu_fighter *a,
 /* Fighter @id at its start with a full magazine. 0 to 2 are blue. */
 void neu_fighter_init(struct neu_fighter *fighter, u32 id);
 
+/* A live match takes gate requests from the host's clock alone. */
+enum neu_gate_control : u8 {
+	NEU_GATE_COMMANDS,
+	NEU_GATE_HOLD,
+	NEU_GATE_SWITCH,
+};
+
 /* A round of six. {} is not one: start from neu_round_init(). */
 struct neu_round {
 	u64 tick;
@@ -71,6 +78,7 @@ struct neu_round {
 	enum neu_result result;
 	/* The center gate is open. */
 	bool open;
+	enum neu_gate_control gates;
 	/* Teammates still stop shots, but cannot be eliminated by them. */
 	bool protect_allies;
 	/*

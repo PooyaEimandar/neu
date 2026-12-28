@@ -41,10 +41,8 @@ static bool is_play_key(enum player_key key)
 	case PLAYER_KEY_D:
 	case PLAYER_KEY_G:
 	case PLAYER_KEY_W:
-	case PLAYER_KEY_E:
 	case PLAYER_KEY_P:
 	case PLAYER_KEY_R:
-	case PLAYER_KEY_SPACE:
 		return true;
 	default:
 		return false;

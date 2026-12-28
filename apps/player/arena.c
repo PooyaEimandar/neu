@@ -457,8 +457,6 @@ struct neu_command player_input_sample(struct player_input *input)
 		.strafe = axis(input, PLAYER_KEY_D, PLAYER_KEY_A),
 		.forward = axis(input, PLAYER_KEY_W, PLAYER_KEY_S),
 		.crouch = is_down(input, PLAYER_KEY_C),
-		.toggle = input->pressed[PLAYER_KEY_E] ||
-			  input->pressed[PLAYER_KEY_SPACE],
 		.fire = is_down(input, PLAYER_KEY_FIRE),
 		.reload = input->pressed[PLAYER_KEY_R],
 	};
@@ -479,6 +477,7 @@ void player_session_init(struct player_session *s, bool smoke,
 		.bots = bots,
 		.timing = player_timing_for_mode(PLAYER_SHADING),
 		.smoke = smoke,
+		.gates.center_open = true,
 		.temporal = true,
 		.memory = true,
 		.noticed = PLAYER_NET_NOTICE_INIT,
@@ -578,8 +577,10 @@ static void look_again(struct player_session *s)
 {
 	if (s->has_team)
 		player_team_game(&s->game, &s->team);
-	else
+	else {
 		neu_arena_battle(&s->game);
+		s->game.open = s->gates.center_open;
+	}
 }
 
 void player_session_reset(struct player_session *s)
@@ -599,6 +600,8 @@ void player_session_reset(struct player_session *s)
 
 		player_team_init(&s->team, s->round_seed++, s->bots);
 		s->team.squad.round.protect_allies = protect_allies;
+		s->team.squad.round.open = s->gates.center_open;
+		s->team.squad.round.gates = NEU_GATE_HOLD;
 	}
 	if (s->net.hosting)
 		player_net_hosting_restart(s->net.hosting);
@@ -830,15 +833,48 @@ static void step_practice(struct player_session *s, struct neu_command command)
 				     neu_patrol_tracking(&s->bot));
 }
 
+/* Draw a fresh 30..180 seconds with a session-local xorshift32 stream. */
+static void schedule_gate(struct player_session *s)
+{
+	enum { MIN_SECONDS = 30, MAX_SECONDS = 180 };
+	u32 x = s->gates.seed;
+
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	s->gates.seed = x;
+	s->gates.ticks = (MIN_SECONDS + x % (MAX_SECONDS - MIN_SECONDS + 1)) *
+			 NEU_TICK_HZ;
+}
+
+static bool gate_due(struct player_session *s, double t)
+{
+	/* Clients follow snapshots. The automated tour follows its route. */
+	if (player_session_joined(s) || s->smoke)
+		return false;
+	if (!s->gates.ticks) {
+		s->gates.seed = (u32)(u64)(t * 1.0e6) | 1U;
+		schedule_gate(s);
+	}
+	/* Keep trying on the last tick until the doorway is clear. */
+	if (s->gates.ticks == 1)
+		return true;
+	s->gates.ticks--;
+	return false;
+}
+
 void player_session_tick(struct player_session *s, double t)
 {
-	const struct neu_command command = player_input_sample(&s->input);
+	struct neu_command command = player_input_sample(&s->input);
+	const bool due = gate_due(s, t);
 	struct neu_pose camera = s->game.players[0];
 	struct neu_pose moved;
 	float target;
 	bool aiming;
 
 	if (s->has_team) {
+		if (due)
+			s->team.squad.round.gates = NEU_GATE_SWITCH;
 		player_team_step(&s->team, command, s->input.aim_down, &s->net,
 				 t);
 		player_team_game(&s->game, &s->team);
@@ -848,7 +884,13 @@ void player_session_tick(struct player_session *s, double t)
 			s->sight = 0.0F;
 		}
 	} else {
+		command.toggle = due || (s->smoke &&
+					 s->game.open != s->gates.center_open);
 		step_practice(s, command);
+	}
+	if (due && s->game.open != s->gates.center_open) {
+		s->gates.center_open = s->game.open;
+		schedule_gate(s);
 	}
 
 	aiming = s->input.aim_down && s->game.weapons[0].reload == 0 &&
@@ -974,8 +1016,7 @@ static void session_tour(struct player_session *s, double t)
 	s32 turn;
 	s32 yaw;
 
-	if (s->game.open != center)
-		tap(s, PLAYER_KEY_E, t);
+	s->gates.center_open = center;
 	if (tick == 0)
 		tap(s, PLAYER_KEY_FIRE, t);
 	else if (tick == 15)

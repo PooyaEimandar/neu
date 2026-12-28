@@ -140,10 +140,6 @@ body[data-status] :is(#pad, #padOptions), .virtual :is(#playHint, #menuDetail, #
   inset-inline-end: calc(var(--edge) + 2vw + 1.4 * var(--step));
   bottom: calc(var(--base) + 1.04 * var(--step));
 }
-#pad [data-pad=gate] {
-  inset-inline-end: calc(var(--edge) + 2vw + 1.14 * var(--step));
-  bottom: calc(var(--base) + 2.08 * var(--step));
-}
 #pad [data-pad=pause] {
   width: 44px;
   height: 44px;

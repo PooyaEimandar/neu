@@ -828,6 +828,74 @@ NEU_TEST_IGNORED(volume_team_render_budget)
 	team_budget(PLAYER_RADIANCE);
 }
 
+NEU_TEST(gates_repeat_with_a_fresh_delay_for_each_state)
+{
+	struct player_session s __cleanup(player_session_destroy) = {};
+	u32 elapsed, previous = 0;
+	bool varied = false;
+	u32 i;
+
+	player_session_init(&s, false, NULL);
+	s.solo = true;
+	player_session_reset(&s);
+	s.game.actor_frozen = true;
+	CHECK(s.game.open);
+	for (i = 0; i < 6; i++) {
+		const bool open = s.game.open;
+
+		/* Only simulation ticks count, even across a long pause. */
+		for (elapsed = 0;
+		     elapsed < 180 * NEU_TICK_HZ && s.game.open == open;
+		     elapsed++)
+			player_session_tick(&s, elapsed == 0 ? 0.0 : 600.0);
+		CHECK(s.game.open != open);
+		CHECK(elapsed >= 30 * NEU_TICK_HZ &&
+		      elapsed <= 180 * NEU_TICK_HZ);
+		if (i && previous != elapsed)
+			varied = true;
+		previous = elapsed;
+	}
+	CHECK(varied && s.game.open);
+}
+
+NEU_TEST(gates_wait_for_clearance_and_keep_time_across_rounds)
+{
+	struct player_session s __cleanup(player_session_destroy) = {};
+	struct neu_round *r = &s.team.squad.round;
+	u32 delay;
+
+	player_session_init(&s, false, NULL);
+	s.team.squad.freeze_bots = true;
+	player_session_tick(&s, 0.0);
+	CHECK(s.gates.ticks + 1 >= 30 * NEU_TICK_HZ &&
+	      s.gates.ticks + 1 <= 180 * NEU_TICK_HZ);
+	s.gates.ticks = 2;
+	r->tick = NEU_ROUND_TICKS - 1;
+	player_session_tick(&s, 1.0);
+	CHECK(s.has_ended && r->open && s.gates.ticks == 1);
+	player_session_reset(&s);
+	s.team.squad.freeze_bots = true;
+	r->players[0].alive = false;
+	r->players[5].pose = (struct neu_pose){ 0, 0, 0 };
+	player_session_tick(&s, 2.0);
+	CHECK(r->open && s.gates.ticks == 1);
+	r->players[5].pose.z = 5500;
+	player_session_tick(&s, 3.0);
+	CHECK(!r->open && !s.game.open);
+	delay = s.gates.ticks;
+	CHECK(delay >= 30 * NEU_TICK_HZ && delay <= 180 * NEU_TICK_HZ);
+	player_session_reset(&s);
+	CHECK(!r->open && !s.game.open && s.gates.ticks == delay);
+	s.team.squad.freeze_bots = true;
+	s.gates.ticks = 1;
+	r->players[5].pose = (struct neu_pose){ -6750, 0, 0 };
+	player_session_tick(&s, 4.0);
+	CHECK(!r->open && s.gates.ticks == 1);
+	r->players[5].pose.z = 5500;
+	player_session_tick(&s, 5.0);
+	CHECK(r->open && s.game.open && s.gates.ticks >= 30 * NEU_TICK_HZ);
+}
+
 NEU_TEST(team_spawn_spectate_cycle_and_restart)
 {
 	const struct neu_round *r;
@@ -845,7 +913,6 @@ NEU_TEST(team_spawn_spectate_cycle_and_restart)
 	CHECK_EQ(s.team.camera, 2);
 	pose = r->players[0].pose;
 	player_input_key(&s.input, PLAYER_KEY_W, true, 1.0);
-	player_input_key(&s.input, PLAYER_KEY_E, true, 1.0);
 	player_input_key(&s.input, PLAYER_KEY_FIRE, true, 1.0);
 	player_session_tick(&s, 1.0);
 	CHECK(r->open && neu_pose_equal(&r->players[0].pose, &pose) &&

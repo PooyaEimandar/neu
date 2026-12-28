@@ -226,6 +226,25 @@ NEU_TEST(a_key_held_through_the_hosts_next_round_still_counts)
 	CHECK(c->playing && !c->input.held[FORWARD] && !c->input.aim_down);
 }
 
+NEU_TEST(only_the_host_times_the_gates)
+{
+	struct player_session *h __free(session) = host(0);
+	struct player_session *c __free(session) = join(port_of(h), true);
+	struct table table = { { h, c }, 2, player_now() };
+
+	h->team.squad.freeze_bots = true;
+	player_session_play(h, true);
+	run(&table, 1.0);
+	CHECK(c->playing && h->game.open && c->game.open);
+	h->gates.ticks = 1;
+	run(&table, 0.5);
+	CHECK(!h->game.open && !c->game.open);
+	h->gates.ticks = 1;
+	run(&table, 0.5);
+	CHECK(h->game.open && c->game.open);
+	CHECK(h->gates.ticks && !c->gates.ticks);
+}
+
 NEU_TEST(a_shared_match_goes_on_while_the_frame_loop_is_held_up)
 {
 	struct player_session *h __free(session) = host(0);

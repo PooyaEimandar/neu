@@ -56,10 +56,10 @@ def stage(previous, output, channel, version, commit, run, build=None):
         if name == channel:
             if saved and run < saved["run"]:
                 raise ValueError(f"A newer {name} run has already deployed")
-            if saved and name == "stable" and parts(version) < parts(saved["version"]):
-                raise ValueError("An older tag cannot replace a newer stable release")
-            if saved and name == "stable" and version == saved["version"] and commit != saved["commit"]:
-                raise ValueError("The stable version belongs to a different commit")
+            if saved and parts(version) < parts(saved["version"]):
+                raise ValueError(f"An older version cannot replace a newer {name} build")
+            if saved and version == saved["version"] and commit != saved["commit"]:
+                raise ValueError(f"The {name} version belongs to a different commit")
             source = build
             info = dict(channel=name, version=version, commit=commit, run=run)
         elif saved:
