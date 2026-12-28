@@ -6,6 +6,7 @@
 #include "neu/base/num.h"
 #include "neu/base/text.h"
 #include "neu/memory/frontline.h"
+#include "neu/renderer/practice.h"
 #include "neu/renderer/practice/memory.h"
 #include "neu/renderer/viewmodel.h"
 #include "neu/world/arena/battle.h"
@@ -202,10 +203,10 @@ static void find_work(struct work *work, const struct neu_spatial *field,
 			add_region(work, known, &region);
 		}
 	}
-	/* While every lamp works, nothing is out that a case could hide. */
-	for (changed = dark ? cases ^ field->cases : 0; changed != 0;
+	/* A case shields bounced light even with every lamp on. */
+	for (changed = cases ^ field->cases; changed != 0;
 	     changed &= changed - 1) {
-		known = neu_region_case(&region, __ffs(changed));
+		known = neu_region_case(&region, __ffs(changed), dark);
 		add_region(work, known, &region);
 	}
 }
@@ -261,7 +262,8 @@ int neu_viewmodel_prepare_spatial(struct neu_viewmodel *vm, struct neu_gpu *gpu,
 				  struct neu_err *err)
 {
 	const struct neu_bytes file = NEU_EMBED_BYTES(neu_embed_frontline_neus);
-	const s32 every_lamp_on[NEU_WORLD_ARGS] = {};
+	s32 every_lamp_on[NEU_WORLD_ARGS] = {};
+	float room[NEU_PARAMS];
 	const struct work everything = { .all = true };
 	const u8 use = NEU_USE_SAMPLE | NEU_USE_WRITE;
 	struct neu_spatial field = {};
@@ -281,7 +283,7 @@ int neu_viewmodel_prepare_spatial(struct neu_viewmodel *vm, struct neu_gpu *gpu,
 		ret = new_volume(&field.live, gpu, NEU_FORMAT_RGBA8,
 				 use | NEU_USE_SRGB_VIEW, err);
 	if (!ret)
-		ret = new_volume(&field.lost, gpu, NEU_FORMAT_RG8, use, err);
+		ret = new_volume(&field.lost, gpu, NEU_FORMAT_RGBA8, use, err);
 	if (!ret)
 		ret = new_volume(&field.fixtures, gpu, NEU_FORMAT_RGBA8, use,
 				 err);
@@ -298,6 +300,9 @@ int neu_viewmodel_prepare_spatial(struct neu_viewmodel *vm, struct neu_gpu *gpu,
 		neu_spatial_destroy(&field);
 		return ret;
 	}
+	neu_practice_room_params(room);
+	neu_practice_yard_params(room);
+	memcpy(every_lamp_on, room, sizeof(room));
 	encode_work(&everything, &field, gpu, pass.enc, every_lamp_on);
 	neu_compute_end(pass.enc);
 	neu_cmd_commit(pass.cmd);

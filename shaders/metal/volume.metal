@@ -479,7 +479,7 @@ struct LightTransfer {
     half3 exposure;  // relative power of the live sources
 };
 inline LightTransfer transferAt(device const uchar4 *codes,constant half4 *weights,Chart s,uint sheet,
-                          float2 uv,half4 banks,half2 rest,constant float4 *p) {
+                          float2 uv,half4 banks,half2 rest,constant float4 *p,half recovered=0.h) {
     uint start=as_type<uint>(codes[as_type<uint>(weights[241].zw)+sheet]);
     if(start==~0u)return {half3(1),half3(1)};
     uint texels;
@@ -495,7 +495,9 @@ inline LightTransfer transferAt(device const uchar4 *codes,constant half4 *weigh
     half nearPower=dot(1.h-banks,direct),ring=(1.h-rest.x)*other.x;
     half3 strip=(1.h-rest.y)*other.yzw;
     half3 total=nearPower+ring+strip;
-    half3 change=nearPower*half(BANK_LEVEL-1.f)+ring*half(RING_LEVEL-1.f)+strip*half(STRIP_LEVEL-1.f);
+    // Restore only the surrounding banks' live contribution. The direct
+    // banks, strips and self-emission have their own visibility.
+    half3 change=nearPower*half(BANK_LEVEL-1.f)+ring*(half(RING_LEVEL)*(1.h+recovered)-1.h)+strip*half(STRIP_LEVEL-1.f);
     return {left,1.h+change/max(max(total,left),.001h)};
 }
 // The light that falls on a wall or ceiling at uv with every lamp on, as a
@@ -561,12 +563,13 @@ inline float3 wallLight(device const uchar4 *codes,constant half4 *weights,Chart
     float3 light=surfaceLight(codes,weights,chart,sheet,uv,p);
     half4 banks=0;
     half2 rest=0;
+    float3 n=0;
+    n[axis]=(face%2)?1.f:-1.f;
     if(anyOutage(p)){
-        float3 n=0;
-        n[axis]=(face%2)?1.f:-1.f;
         transferLoss(x,n,lampsOut(x,n,p,probes,fixtures,lost,false).y,p,banks,rest);
     }
-    LightTransfer power=transferAt(codes,weights,chart,sheet,uv,banks,rest,p);
+    half recovered=p[7].z>0?half(bounce(lost,x+.17f*n,p[2].x).b):0.h;
+    LightTransfer power=transferAt(codes,weights,chart,sheet,uv,banks,rest,p,recovered);
     exposure=power.exposure;
     return light*float3(power.left);
 }
@@ -643,7 +646,8 @@ inline half4 sampleVolume(Ray rayIn,device const VolumeGrid &grid,device const C
             half4 banks=0;
             half2 rest=0;
             if(anyOutage(p))transferLoss(x,n,lampsOut(x,n,p,probes,fixtures,lost,false).y,p,banks,rest);
-            LightTransfer power=transferAt(codes,weights,chart,hit.sheet,uv,banks,rest,p);
+            half recovered=p[7].z>0?half(bounce(lost,x+.17f*n,p[2].x).b):0.h;
+            LightTransfer power=transferAt(codes,weights,chart,hit.sheet,uv,banks,rest,p,recovered);
             left=power.left*power.exposure;
         }else if(lampAware && anyOutage(p))lamps=lampsOut(x,n,p,probes,fixtures,lost);
         uint shading=field?cast:0u;

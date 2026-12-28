@@ -45,6 +45,12 @@ def check(page, url, query, expected, setup="", timeout=45):
             assert state[0] in allowed and state[1] is None, (query, state, page.value("document.body.innerText"))
             names = ["models.data", "neu_gl.wasm" if state[0] == "webgl2" else "neu.wasm"]
             assert files == names, (query, files)
+            # Neither loader script should delay the selected Wasm download.
+            timings = page.value("performance.getEntriesByType('resource').map(e => "
+                                 "[e.name.split('/').pop(), e.startTime, e.responseEnd])")
+            scripts = [entry for entry in timings if entry[0] in ('neu.js', 'neu_gl.js')]
+            assert len(scripts) == 1 and scripts[0][0] == names[1].replace('.wasm', '.js'), timings
+            assert next(t[1] for t in timings if t[0] == names[1]) <= scripts[0][2], timings
         print(query or "(default)", "->", state[0] or "error as expected", flush=True)
         return state[0]
     finally:
@@ -65,18 +71,20 @@ def error_handling(page, url):
     assert page.value("document.body.dataset.status") == "7"
     assert page.value("document.getElementById('message').textContent") == "Frontline stopped. Reload to try again."
 
-    # The packager awaits models.data separately from the Wasm download.
-    script = page.call("Page.addScriptToEvaluateOnNewDocument", source="""
-        const originalFetch = window.fetch;
-        window.fetch = (file, ...args) => String(file).endsWith('models.data')
-            ? Promise.resolve(new Response(null, {status: 503})) : originalFetch(file, ...args);
-    """)
-    try:
-        page.call("Page.navigate", url=url + "?gpu=webgl2")
-        wait(page, "location.search === '?gpu=webgl2' && document.body?.dataset.status === '1'")
-        assert page.value("document.getElementById('message').textContent") == START_ERROR
-    finally:
-        page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
+    # Both the early Wasm fetch and the model loader must report failures.
+    for filename, fps in (("neu_gl.wasm", 30), ("models.data", 60)):
+        script = page.call("Page.addScriptToEvaluateOnNewDocument", source=f"""
+            const originalFetch = window.fetch;
+            window.fetch = (file, ...args) => String(file).endsWith('{filename}')
+                ? Promise.resolve(new Response(null, {{status: 503}})) : originalFetch(file, ...args);
+        """)
+        try:
+            query = f"?gpu=webgl2&fps={fps}"
+            page.call("Page.navigate", url=url + query)
+            wait(page, f"location.search === '{query}' && document.body?.dataset.status === '1'")
+            assert page.value("document.getElementById('message').textContent") == START_ERROR
+        finally:
+            page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
 
 
 def key(page, code):
@@ -211,6 +219,22 @@ def fixture_damage(page, url):
     """Fire through the normal input path. Compare the world and final canvas."""
     setup = """
         const gl = WebGL2RenderingContext.prototype, draw = gl.drawArraysInstanced;
+        // Read the active light-loss volume beside the two central cases.
+        const layer = gl.framebufferTextureLayer;
+        gl.framebufferTextureLayer = function(target, attachment, texture, level, slice) {
+            layer.call(this, target, attachment, texture, level, slice);
+            window.caseLight = (x,z) => {
+                const last = this.getParameter(this.READ_FRAMEBUFFER_BINDING);
+                const fb = this.createFramebuffer();
+                this.bindFramebuffer(this.READ_FRAMEBUFFER, fb);
+                layer.call(this, this.READ_FRAMEBUFFER, attachment, texture, 0, 1);
+                const bytes = new Uint8Array(4);
+                this.readPixels(x, z, 1, 1, this.RGBA, this.UNSIGNED_BYTE, bytes);
+                this.bindFramebuffer(this.READ_FRAMEBUFFER, last);
+                this.deleteFramebuffer(fb);
+                return [...bytes];
+            };
+        };
         gl.drawArraysInstanced = function(...args) {
             draw.apply(this, args);
             if (!window.camera && args[2] === 36) {
@@ -442,10 +466,15 @@ def fixture_damage(page, url):
     walk("KeyW", "camera()[1] > -6")
     aim(-2.1, -2.3, .78)
     before = page.value("solids")
+    south, north = page.value("[caseLight(63,73), caseLight(80,94)]")
+    assert south[0] == south[2] == 0 and south[1] > 0 and north[1] > 0, (south, north)
     for ammo in (11, 10, 9, 8):
         shoot(ammo)
     assert page.value("solids") == before - 1
     assert page.value("debris") == 1
+    opened = page.value("caseLight(63,73)")
+    assert opened[:2] == [0, 0] and opened[2] > 0, (south, opened)
+    assert page.value("caseLight(80,94)") == north, "unrelated cover changed"
     assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
 
     # One hit tears the grille and a vane. A second stalls just this impeller.

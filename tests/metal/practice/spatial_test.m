@@ -144,6 +144,82 @@ static u8 *__ownership_returns(malloc) copy_light(const struct neu_renderer *r)
 	return memcpy(neu_alloc(light.len), light.data, light.len);
 }
 
+/* Read the live probes beside the two central cases, for both gates. */
+static void case_samples(u8 samples[4][4], struct neu_renderer *r, u32 buffer,
+			 u32 broken)
+{
+	struct neu_spatial *field = &r->weapon.spatial;
+	s32 args[NEU_WORLD_ARGS] = {};
+	float room[NEU_PARAMS];
+	struct neu_err err;
+	neu_cmd_t cmd;
+	mtl_blit_encoder_t blit;
+
+	neu_practice_room_params(room);
+	neu_practice_yard_params(room);
+	room[30] = (float)broken;
+	memcpy(args, room, sizeof(room));
+	CHECK_OK(neu_gpu_command(&cmd, &r->gpu, &err), &err);
+	neu_spatial_relight(field, &r->gpu, cmd, args);
+	neu_cmd_commit(cmd);
+	neu_spatial_submitted(field);
+	CHECK_OK(neu_gpu_wait(NULL, cmd, &err), &err);
+	CHECK_OK(neu_gpu_command(&cmd, &r->gpu, &err), &err);
+	blit = [cmd blitCommandEncoder];
+	for (u32 i = 0; i < 4; i++) {
+		const u32 x = (i & 1) ? 80 : 63;
+		const u32 z = ((i & 1) ? 94 : 73) + (i / 2) * NEU_FIELD_Z;
+
+		[blit copyFromTexture:field->live
+				     sourceSlice:0
+				     sourceLevel:0
+				    sourceOrigin:MTLOriginMake(x, 1, z)
+				      sourceSize:MTLSizeMake(1, 1, 1)
+					toBuffer:neu_gpu_buffer(&r->gpu, buffer)
+			       destinationOffset:i * 256
+			  destinationBytesPerRow:256
+			destinationBytesPerImage:256];
+	}
+	[blit endEncoding];
+	neu_cmd_commit(cmd);
+	CHECK_OK(neu_gpu_wait(NULL, cmd, &err), &err);
+	const u8 *bytes = neu_gpu_data(&r->gpu, buffer);
+	for (u32 i = 0; i < 4; i++)
+		memcpy(samples[i], bytes + i * 256, 4);
+}
+
+NEU_TEST(spatial_cases_relight_with_all_lamps_on)
+{
+	const enum neu_kernel kernels[] = {
+		NEU_KERNEL_pyramidUnpack,
+		NEU_KERNEL_pyramidRefine,
+		NEU_KERNEL_fieldResolve,
+		NEU_KERNEL_fieldRelight,
+	};
+	struct neu_renderer r __cleanup(neu_renderer_destroy) = {};
+	char *source __free(free) =
+		neu_practice_shader_source(neu_trained, neu_output);
+	u8 intact[4][4], one[4][4], both[4][4], reset[4][4];
+	struct neu_err err;
+	u32 buffer;
+
+	CHECK_OK(neu_gpu_compile(&r.gpu, neu_bytes(source, strlen(source)),
+				 kernels, ARRAY_SIZE(kernels), &err),
+		 &err);
+	CHECK_OK(neu_viewmodel_prepare_spatial(&r.weapon, &r.gpu, &err), &err);
+	CHECK_OK(neu_gpu_alloc(&buffer, &r.gpu, 4 * 256, &err), &err);
+	case_samples(intact, &r, buffer, 0);
+	case_samples(one, &r, buffer, 1);
+	case_samples(both, &r, buffer, 3);
+	case_samples(reset, &r, buffer, 0);
+	for (u32 i = 0; i < 4; i++) {
+		CHECK_GT(both[i][0] + both[i][1] + both[i][2],
+			 intact[i][0] + intact[i][1] + intact[i][2]);
+		CHECK_MEMEQ(one[i], (i & 1) ? intact[i] : both[i], 4);
+	}
+	CHECK_MEMEQ(reset, intact, sizeof(reset));
+}
+
 #if NEU_PATH_REFERENCE
 NEU_TEST_IGNORED(spatial_exact_reconstruction)
 {

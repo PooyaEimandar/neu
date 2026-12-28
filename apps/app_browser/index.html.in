@@ -191,10 +191,28 @@ const load = (src) => new Promise((resolve, reject) => {
 
 /* The bytes of the program and of the models, which come at the same time. */
 const loaded = { program: 0, models: 0 };
+let displayedMB = -1;
 const progress = (what, bytes) => {
   loaded[what] = bytes;
-  say(`Loading ${Math.round((loaded.program + loaded.models) / 1e6)} of ${backend === 'webgl2' ? @GL_MEGABYTES@ : @MEGABYTES@} MB - ${backend}`);
+  const mb = Math.round((loaded.program + loaded.models) / 1e6);
+  if (mb === displayedMB) return;
+  displayedMB = mb;
+  say(`Loading ${mb} of ${backend === 'webgl2' ? @GL_MEGABYTES@ : @MEGABYTES@} MB - ${backend}`);
 };
+
+// Start streaming the selected program while the two loader scripts arrive.
+let program;
+async function download(file) {
+  const answer = await fetch(file);
+  if (!answer.ok) throw Error(file + ' is not there.');
+  const count = new TransformStream({
+    transform(part, out) {
+      progress('program', loaded.program + part.length);
+      out.enqueue(part);
+    },
+  });
+  return new Response(answer.body.pipeThrough(count), { headers: { 'Content-Type': 'application/wasm' } });
+}
 
 /* Some embedded browsers expose pointer lock but reject the request.
    Handle both the event-only API and browsers that return a promise. */
@@ -277,19 +295,8 @@ var Module = {
       say('Preparing arena…');
   },
   instantiateWasm: (imports, done) => {
-    const count = new TransformStream({
-      transform: (part, out) => {
-        progress('program', loaded.program + part.length);
-        out.enqueue(part);
-      },
-    });
-    const file = backend === 'webgl2' ? 'neu_gl.wasm' : 'neu.wasm';
-    fetch(file).then((answer) => {
-      if (!answer.ok)
-        throw Error(file + ' is not there.');
-      const program = new Response(answer.body.pipeThrough(count), { headers: { 'Content-Type': 'application/wasm' } });
-      return WebAssembly.instantiateStreaming(program, imports);
-    }).then(({ instance, module }) => done(instance, module)).catch(fail);
+    WebAssembly.instantiateStreaming(program, imports)
+      .then(({ instance, module }) => done(instance, module)).catch(fail);
     return {};
   },
   onRuntimeInitialized: () => {
@@ -350,7 +357,15 @@ var Module = {
   }
   if (fps) options.push('--fps', fps);
   Module.arguments = options;
-  await load('models.js');
+  const renderer = gl ? 'neu_gl' : 'neu';
+  program = download(renderer + '.wasm');
+  const script = renderer + '.js';
+  document.head.append(Object.assign(document.createElement('link'), {
+    rel: 'preload', as: 'script', href: script,
+  }));
+  // Wait for the headers only. A missing program fails once, before
+  // Emscripten can also report the same error during instantiation.
+  await Promise.all([program, load('models.js')]);
   // Emscripten starts the model download in models.js and awaits it in preRun.
   // Catch that failure here without listening to unrelated browser promises.
   Module.preRun = Module.preRun.map(run => async (...args) => {
@@ -360,7 +375,7 @@ var Module = {
       fail(error);
     }
   });
-  await load(gl ? 'neu_gl.js' : 'neu.js');
+  await load(script);
 })().catch(fail);
 </script>
 </body>

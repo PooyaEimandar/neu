@@ -280,6 +280,11 @@ static void put_blocks(struct neu_blob *text)
 	put(text, "};\nconstant uint yardCargo[YARD_COUNT]={");
 	for (i = 0; i < NEU_BLOCKS; i++)
 		put(text, "%uu,", neu_damage_case_bit(i));
+	put(text,
+	    "};\n#define CASE_COUNT %d\nconstant int yardCases[CASE_COUNT]={",
+	    NEU_CASES);
+	for (i = 0; i < NEU_CASES; i++)
+		put(text, "%d,", neu_damage_cases[i]);
 	put(text, "};\n");
 }
 

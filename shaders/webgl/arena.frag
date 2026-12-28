@@ -154,10 +154,11 @@ vec3 transferLight(vec2 st,bool close,out vec3 light,out vec3 exposure) {
     }
     float nearPower=dot(vec4(1)-lost,direct);
     float ring=(1.0-ringLoss)*other.x;
-    float off=stripLoss(worldGrid(point+.17*normal));
+    vec3 loss=lightLoss(worldGrid(point+.17*normal));
+    float off=loss.r;
     vec3 strip=other.yzw*(1.-off);
     vec3 left=max(vec3(0),1.0-dot(lost,direct)-other.x*ringLoss-other.yzw*off);
-    vec3 change=-.10*nearPower-.18*ring+1.38*strip;
+    vec3 change=-.10*nearPower+(.82*loss.b-.18)*ring+1.38*strip;
     exposure=1.0+change/max(max(nearPower+ring+strip,left),.001);
     if(close && chartMeta.z!=1 && chartMeta.z!=22){
         int plane=chartMeta.y==2?(p[2].x==0.?5:4):2;

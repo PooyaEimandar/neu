@@ -81,12 +81,14 @@ float vmNoise(ivec2 xy){
 
 // A single active gate state is relit. The two source grids remain immutable.
 uniform highp sampler3D lostLight;
-float stripLoss(vec3 uv) {
-    return textureLod(lostLight,vec3(uv.xy,fract(uv.z*2.)),0.).r;
+// Dead strip share, cover occlusion and recovered surface bounce.
+vec3 lightLoss(vec3 uv) {
+    return textureLod(lostLight,vec3(uv.xy,fract(uv.z*2.)),0.).rgb;
 }
 vec4 liveProbe(vec4 probe,vec3 uv) {
-    float off=stripLoss(uv),left=1.-probe.a*off;
-    return vec4(probe.rgb*left,probe.a*(1.-off)/max(left,.0001));
+    vec3 loss=lightLoss(uv);
+    float left=1.-probe.a*loss.r;
+    return vec4(probe.rgb*left*(1.-loss.g),probe.a*(1.-loss.r)/max(left,.0001));
 }
 
 uniform highp sampler2D lensData;

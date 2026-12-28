@@ -35,8 +35,7 @@ struct neu_recall_scene {
 	bool team;
 	/*
 	 * With the Neural Radiance field, memory never stores a case or a
-	 * panel. A broken case still matters to it while a lamp on a wall, a
-	 * gantry or the canopy is out, as the case blocked its light.
+	 * panel. Surfaces around a case still need their new bounce.
 	 */
 	bool spatial;
 	u8 cargo;
@@ -118,7 +117,7 @@ bool neu_region_lamp(struct neu_region *out, u32 word, u32 slot);
  * Case @index of neu_damage_cases, and every surface that a lamp on a wall, a
  * gantry or the canopy can light once it is gone.
  */
-bool neu_region_case(struct neu_region *out, u32 index);
+bool neu_region_case(struct neu_region *out, u32 index, bool strips);
 /*
  * Every surface of the face a wall word of neu_damage.lamps belongs to. Neural
  * Radiance shades a whole face another way while a strip on it is out.

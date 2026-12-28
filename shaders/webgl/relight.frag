@@ -59,11 +59,33 @@ void main() {
     result=uvec4(ids[0],ids[2],ids[4],0u)|(uvec4(ids[1],ids[3],ids[5],0u)<<16u);
 }
 #else
+// Match caseBounce in frontline_field.metal. Probes saw an empty room,
+// while the surface field saw intact cases except under their footprints.
+uniform vec4 cargoBox[6];
+uniform vec2 cargoState[6]; // height and missing flag
+vec2 caseBounce(vec3 x) {
+    float intact=1.,live=1.;
+    for(int i=0;i<6;i++){
+        vec4 b=cargoBox[i];
+        vec3 lo=vec3(b.x,0,b.y),hi=vec3(b.z,cargoState[i].x,b.w);
+        vec3 d=clamp(x,lo,hi)-x;
+        float dd=dot(d,d);
+        if(dd<=0. || dd>=2.25)continue;
+        if(occluded(x,d*.98))continue;
+        vec3 span=hi-lo;
+        float area=dot(abs(d)*inversesqrt(dd),span.yzx*span.zxy);
+        float keep=1.-.28*area/(area+3.141593*dd)*(1.-smoothstep(.25,2.25,dd));
+        intact*=keep;
+        if(cargoState[i].y==0.)live*=keep;
+    }
+    live=max(.6,live);
+    return vec2(1.-live,live/max(.6,intact)-1.);
+}
 out vec4 result;
 void main(){
-    result=vec4(0);
-    if(!dark)return;
     vec3 x=vec3(gl_FragCoord.x*.25-18.,(float(slice)+.5)*.225,gl_FragCoord.y*.25-21.);
+    result=vec4(0.,caseBounce(x),0.);
+    if(!dark)return;
     vec4 off=surfaceOffset(x);
     float lost=0.,total=.0003;
     for(int i=0;i<textureSize(lensData,0).x;i++){
