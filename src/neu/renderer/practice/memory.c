@@ -44,11 +44,10 @@ static constexpr float OVERHEAD_REACH = 5.5F;
 static constexpr float BANK_REACH_X = 7.7F;
 static constexpr float BANK_REACH_Z = 9.2F;
 /*
- * The pieces of a case settle within 0.29 m of it and their contact shadows a
- * little beyond, all drawn after recall. The rest covers the 3 x 3 decoder
- * footprint around a remembered pixel.
+ * Cover affects bounce within 1.5 m. Allow another half metre for the
+ * offset probe, its trilinear footprint and the decoder's neighbourhood.
  */
-static constexpr float CASE_MARGIN = 0.5F;
+static constexpr float CASE_MARGIN = 2.0F;
 /* A panel housing spans 0.72 x 0.66 m around its column at 1.51 m. */
 static constexpr float PANEL_MARGIN = 0.5F;
 static constexpr float FACE_MARGIN = 0.5F;
@@ -323,13 +322,14 @@ static void on_face(struct neu_region *out, u32 id, u32 face, struct span along,
  * @strips a lamp on a wall, a gantry or the canopy is out, and the case decided
  * which surfaces within reach of that lamp it lit.
  */
-static void region_broken_case(struct neu_region *out, u32 index, bool strips)
+bool neu_region_case(struct neu_region *out, u32 index, bool strips)
 {
 	const float grow = strips ? STRIP_REACH : CASE_MARGIN;
 	struct neu_box box;
 	u32 id;
 
-	BUG_ON(index >= NEU_CASES);
+	if (index >= NEU_CASES)
+		return false;
 	id = neu_damage_cases[index];
 	box = neu_battle_blocks[id];
 	*out = (struct neu_region){
@@ -338,13 +338,6 @@ static void region_broken_case(struct neu_region *out, u32 index, bool strips)
 			min(CEILING, METRES(neu_battle_top(id)) + grow),
 			METRES(box.z1) + grow },
 	};
-}
-
-bool neu_region_case(struct neu_region *out, u32 index)
-{
-	if (index >= NEU_CASES)
-		return false;
-	region_broken_case(out, index, true);
 	return true;
 }
 
@@ -635,13 +628,10 @@ static bool touch_cases(struct sweep *sweep, const struct neu_recall_scene *a,
 
 	for (w = 0; w < NEU_WALL_WORDS && !strips; w++)
 		strips = a->lamps[w] != 0 || b->lamps[w] != 0;
-	if (!strips && b->spatial)
-		return true;
 	for (changed = a->cargo ^ b->cargo; changed != 0;
 	     changed &= changed - 1) {
-		if (__ffs(changed) >= NEU_CASES)
+		if (!neu_region_case(&region, __ffs(changed), strips))
 			return false;
-		region_broken_case(&region, __ffs(changed), strips);
 		sweep_touch(sweep, &region);
 	}
 	return true;

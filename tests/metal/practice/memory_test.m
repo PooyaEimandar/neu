@@ -272,19 +272,20 @@ static void check_cases(void)
 	hit(&cased, &intact, &case_north_east, NEU_CASE_HITS);
 	CHECK_EQ(cased.broken, 4);
 	CHECK(!keeps(look(6.6F, 4.0F, 0.0F), &intact, &cased));
-	CHECK(keeps(look(6.6F, 4.0F, 180.0F), &intact, &cased));
 	CHECK(keeps(look(-10.0F, -15.0F, 180.0F), &intact, &cased));
 	/*
-	 * Beside the case, out of view, until a dead wall strip anywhere makes
-	 * the light that the case blocked matter.
+	 * Look past the edge of its local bounce. A dead strip extends the
+	 * area that may need fresh light.
 	 */
 	hit(&strip, &intact, &strip_hit, 1);
 	CHECK_EQ(strip.lamps[18 * 4 + 2], 1);
 	hit(&both, &strip, &case_north_east, NEU_CASE_HITS);
-	CHECK(keeps(look(6.6F, 6.0F, 270.0F), &intact, &cased));
-	CHECK(!keeps(look(6.6F, 6.0F, 270.0F), &strip, &both));
-	/* The light field never stores the case itself. */
-	CHECK(keeps_in(look(6.6F, 4.0F, 0.0F), &intact, &cased, true));
+	CHECK(keeps(look(6.6F, 4.0F, 180.0F), &intact, &cased));
+	CHECK(!keeps(look(6.6F, 4.0F, 180.0F), &strip, &both));
+	/* Nearby surfaces must see the new bounce even with all lamps on. */
+	CHECK(!keeps_in(look(6.6F, 4.0F, 0.0F), &intact, &cased, true));
+	CHECK(!keeps_in(look(6.6F, 4.0F, 0.0F), &cased, &intact, true));
+	CHECK(keeps_in(look(-10.0F, -15.0F, 180.0F), &intact, &cased, true));
 	CHECK(!keeps_in(look(6.6F, 4.0F, 0.0F), &strip, &both, true));
 	/* It also blocks the lamps on the gantries. */
 	strip = intact;

@@ -12,15 +12,14 @@
 #include "neu/world/arena/battle/damage.h"
 
 /*
- * Disjoint volumes, all owned: RGBA8, and RG8 for @lost. The bytes of the light
+ * Disjoint RGBA8 volumes, all owned. The bytes of the light
  * are sRGB, which leaves small steps in dark corners: @probes, the view of
  * @live that shaders sample, decodes them.
  *
- * @bytes is the light as it was stored, with every lamp on. @live is without
- * the lamps on walls, gantries and canopy that @lamps says are out. @lost holds
- * the share of those lamps' light that is out, then the part of all the light
- * that is left. @cases are the freight cases that were gone, which no longer
- * stand between a lamp and what it lights.
+ * @bytes is the light as stored with every lamp on and no cargo. @live
+ * accounts for intact cases and dead strips. @lost holds the dead fraction
+ * of strip light, the total fraction left after strip outages alone and
+ * the relative bounce recovered around missing cases for the surface field.
  *
  * @unsure: a frame was to relight them, and nobody said yet that it was
  * submitted. If it never is, nobody knows what the grids hold.

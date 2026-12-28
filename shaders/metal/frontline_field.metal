@@ -49,7 +49,31 @@ inline bool deadLensNear(float3 x,constant float4 *p) {
     }
     return false;
 }
-// Take the light of the lamps that are out of the grid, once when they break,
+// The probe teacher saw no cargo. Approximate the blocked part of the diffuse
+// hemisphere by the projected area of each visible case, fading to zero at
+// 1.5 m. Allow for light reflected by the case itself. The surface teacher
+// saw intact cargo except under it, so it needs only the recovered fraction.
+inline float2 caseBounce(float3 x,constant float4 *p) {
+    float intact=1,live=1;
+    for(int i=0;i<CASE_COUNT;i++){
+        int id=yardCases[i];
+        float4 b=yardBoxes[id];
+        float3 lo=float3(b.x,0,b.y),hi=float3(b.z,yardTops[id],b.w);
+        float3 d=clamp(x,lo,hi)-x;
+        float dd=dot(d,d);
+        if(dd<=0.f || dd>=2.25f)continue;
+        if(yardHidden(x,d*.98f,p))continue;
+        float3 span=hi-lo;
+        float area=dot(abs(d)*rsqrt(dd),span.yzx*span.zxy);
+        float keep=1.f-.28f*area/(area+3.141593f*dd)*(1.f-smoothstep(.25f,2.25f,dd));
+        intact*=keep;
+        if(!missingCase(id,p))live*=keep;
+    }
+    live=max(.6f,live);
+    return float2(live,live/max(.6f,intact)-1.f);
+}
+
+// Update the light of cases and lamps once when they change,
 // and keep the share of the strips' light that is out and the part of all the
 // light that is left. p[14] holds the first cell and p[15] the size of the
 // box to fill, as integers, and p[2].x the gate state.
@@ -65,6 +89,7 @@ kernel void fieldRelight(constant float4 *p [[buffer(0)]],
     float3 x=(float3(q)+.5f)/float3(size)*float3(2*yardX,yardH,2*yardZ)-float3(yardX,0,yardZ);
     q.z+=uint(p[2].x)*size.z;
     half4 light=stored.read(q);
+    float2 cover=caseBounce(x,p);
     float out=0;
     if(any(light.rgb>0) && deadLensNear(x,p)){
         // Surfaces look their light up .17 m off themselves. Take a cell
@@ -90,17 +115,17 @@ kernel void fieldRelight(constant float4 *p [[buffer(0)]],
         }
         out=stripShare<true>(at,p,0u,off);
     }
-    if(out<=0){
+    if(out<=0 && cover.x==1.f){
         live.write(light,q);
-        lost.write(half4(0,1,0,0),q);
+        lost.write(half4(0,1,half(cover.y),0),q);
         return;
     }
     float strips=float(light.a),left=1.f-strips*out;
     float3 v=float3(light.rgb);
-    v=select(powr((v+.055f)/1.055f,2.4f),v/12.92f,v<=.04045f)*left;
+    v=select(powr((v+.055f)/1.055f,2.4f),v/12.92f,v<=.04045f)*(left*cover.x);
     v=select(1.055f*powr(v,1.f/2.4f)-.055f,12.92f*v,v<=.0031308f);
     live.write(half4(half3(v),half(strips*(1.f-out)/max(left,1e-4f))),q);
-    lost.write(half4(half(out),half(left),0,0),q);
+    lost.write(half4(half(out),half(left),half(cover.y),0),q);
 }
 
 #ifdef FRONTLINE_TEACHER

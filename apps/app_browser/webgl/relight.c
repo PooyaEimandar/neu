@@ -128,6 +128,8 @@ static void upload(int row, const struct plane *plane)
 
 int gl_relight_open(GLuint index, GLuint loss, struct neu_err *err)
 {
+	grid.valid = false;
+	grid.count = 0;
 	grid.index = index;
 	grid.loss = loss;
 	list_lenses();
@@ -139,7 +141,7 @@ int gl_relight_open(GLuint index, GLuint loss, struct neu_err *err)
 	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, 36 * 6, 42 * 6);
 	grid.volume = storage(LOSS_UNIT, GL_TEXTURE_3D, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-	glTexStorage3D(GL_TEXTURE_3D, 1, GL_R8, NEU_FIELD_X, NEU_FIELD_Z,
+	glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, NEU_FIELD_X, NEU_FIELD_Z,
 		       NEU_FIELD_Y);
 	glGenFramebuffers(1, &grid.fb);
 	glBindFramebuffer(GL_FRAMEBUFFER, grid.fb);
@@ -153,6 +155,30 @@ int gl_relight_open(GLuint index, GLuint loss, struct neu_err *err)
 		return neu_fail(err, -EIO,
 				"WebGL2 strip light grid unavailable");
 	return 0;
+}
+
+/* The obstacle list omits missing cases. Keep their footprints here so
+ * the surface field can recover the bounce they used to block. */
+static void cargo(u8 broken)
+{
+	float boxes[NEU_CASES][4], states[NEU_CASES][2];
+
+	static_assert(NEU_CASES == 6, "cargoBox in relight.frag");
+	for (u32 i = 0; i < NEU_CASES; i++) {
+		const u32 id = neu_damage_cases[i];
+		const struct neu_box b = neu_battle_blocks[id];
+
+		boxes[i][0] = (float)b.x0 * .001F;
+		boxes[i][1] = (float)b.z0 * .001F;
+		boxes[i][2] = (float)b.x1 * .001F;
+		boxes[i][3] = (float)b.z1 * .001F;
+		states[i][0] = (float)neu_battle_top(id) * .001F;
+		states[i][1] = (broken & (1u << i)) ? 1.F : 0.F;
+	}
+	glUniform4fv(glGetUniformLocation(grid.loss, "cargoBox"), NEU_CASES,
+		     boxes[0]);
+	glUniform2fv(glGetUniformLocation(grid.loss, "cargoState"), NEU_CASES,
+		     states[0]);
 }
 
 static void geometry(GLuint program, const struct neu_arena *game)
@@ -190,6 +216,19 @@ void gl_relight(const struct neu_arena *game, GLuint caster, GLuint gear,
 		return;
 	int x0 = NEU_FIELD_X, z0 = NEU_FIELD_Z, x1 = 0, z1 = 0;
 	bool dark = false;
+	/* Six cells of bounce falloff around the case plus a filtering margin.
+	 * A gate change can also change the visibility of those cases. */
+	for (u32 i = 0; i < NEU_CASES; i++) {
+		if (grid.valid && grid.open == game->open &&
+		    !((grid.broken ^ game->damage.broken) & (1u << i)))
+			continue;
+		const struct neu_box b = neu_battle_blocks[neu_damage_cases[i]];
+
+		x0 = min(x0, (b.x0 + NEU_HALF_X) / 250 - 7);
+		x1 = max(x1, (b.x1 + NEU_HALF_X) / 250 + 8);
+		z0 = min(z0, (b.z0 + NEU_HALF_Z) / 250 - 7);
+		z1 = max(z1, (b.z1 + NEU_HALF_Z) / 250 + 8);
+	}
 	for (u32 i = 0; i < grid.count; i++) {
 		const struct circuit c = grid.circuit[i];
 		u32 mask = 1u << c.slot;
@@ -232,6 +271,7 @@ void gl_relight(const struct neu_arena *game, GLuint caster, GLuint gear,
 	}
 	if (x0 < x1 && z0 < z1) {
 		geometry(grid.loss, game);
+		cargo(grid.broken);
 		GLint slice = glGetUniformLocation(grid.loss, "slice");
 		glUniform1i(glGetUniformLocation(grid.loss, "dark"), dark);
 		x0 = max(x0, 0);

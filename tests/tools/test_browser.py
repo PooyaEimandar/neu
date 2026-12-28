@@ -45,6 +45,12 @@ def check(page, url, query, expected, setup="", timeout=45):
             assert state[0] in allowed and state[1] is None, (query, state, page.value("document.body.innerText"))
             names = ["models.data", "neu_gl.wasm" if state[0] == "webgl2" else "neu.wasm"]
             assert files == names, (query, files)
+            # Neither loader script should delay the selected Wasm download.
+            timings = page.value("performance.getEntriesByType('resource').map(e => "
+                                 "[e.name.split('/').pop(), e.startTime, e.responseEnd])")
+            scripts = [entry for entry in timings if entry[0] in ('neu.js', 'neu_gl.js')]
+            assert len(scripts) == 1 and scripts[0][0] == names[1].replace('.wasm', '.js'), timings
+            assert next(t[1] for t in timings if t[0] == names[1]) <= scripts[0][2], timings
         print(query or "(default)", "->", state[0] or "error as expected", flush=True)
         return state[0]
     finally:
@@ -65,18 +71,20 @@ def error_handling(page, url):
     assert page.value("document.body.dataset.status") == "7"
     assert page.value("document.getElementById('message').textContent") == "Frontline stopped. Reload to try again."
 
-    # The packager awaits models.data separately from the Wasm download.
-    script = page.call("Page.addScriptToEvaluateOnNewDocument", source="""
-        const originalFetch = window.fetch;
-        window.fetch = (file, ...args) => String(file).endsWith('models.data')
-            ? Promise.resolve(new Response(null, {status: 503})) : originalFetch(file, ...args);
-    """)
-    try:
-        page.call("Page.navigate", url=url + "?gpu=webgl2")
-        wait(page, "location.search === '?gpu=webgl2' && document.body?.dataset.status === '1'")
-        assert page.value("document.getElementById('message').textContent") == START_ERROR
-    finally:
-        page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
+    # Both the early Wasm fetch and the model loader must report failures.
+    for filename, fps in (("neu_gl.wasm", 30), ("models.data", 60)):
+        script = page.call("Page.addScriptToEvaluateOnNewDocument", source=f"""
+            const originalFetch = window.fetch;
+            window.fetch = (file, ...args) => String(file).endsWith('{filename}')
+                ? Promise.resolve(new Response(null, {{status: 503}})) : originalFetch(file, ...args);
+        """)
+        try:
+            query = f"?gpu=webgl2&fps={fps}"
+            page.call("Page.navigate", url=url + query)
+            wait(page, f"location.search === '{query}' && document.body?.dataset.status === '1'")
+            assert page.value("document.getElementById('message').textContent") == START_ERROR
+        finally:
+            page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=script["identifier"])
 
 
 def key(page, code):
@@ -211,6 +219,22 @@ def fixture_damage(page, url):
     """Fire through the normal input path. Compare the world and final canvas."""
     setup = """
         const gl = WebGL2RenderingContext.prototype, draw = gl.drawArraysInstanced;
+        // Read the active light-loss volume beside the two central cases.
+        const layer = gl.framebufferTextureLayer;
+        gl.framebufferTextureLayer = function(target, attachment, texture, level, slice) {
+            layer.call(this, target, attachment, texture, level, slice);
+            window.caseLight = (x,z) => {
+                const last = this.getParameter(this.READ_FRAMEBUFFER_BINDING);
+                const fb = this.createFramebuffer();
+                this.bindFramebuffer(this.READ_FRAMEBUFFER, fb);
+                layer.call(this, this.READ_FRAMEBUFFER, attachment, texture, 0, 1);
+                const bytes = new Uint8Array(4);
+                this.readPixels(x, z, 1, 1, this.RGBA, this.UNSIGNED_BYTE, bytes);
+                this.bindFramebuffer(this.READ_FRAMEBUFFER, last);
+                this.deleteFramebuffer(fb);
+                return [...bytes];
+            };
+        };
         gl.drawArraysInstanced = function(...args) {
             draw.apply(this, args);
             if (!window.camera && args[2] === 36) {
@@ -219,6 +243,8 @@ def fixture_damage(page, url):
                 const pitch = this.getUniformLocation(program, 'p[3]');
                 const readout = this.getUniformLocation(program, 'readout');
                 window.gameTick = () => this.getUniform(program, readout)[0];
+                // The LCD clock runs at 60 Hz and wraps once a minute.
+                window.ticksSince = start => (gameTick() - start + 3600) % 3600;
                 window.camera = () => [...this.getUniform(program, p), this.getUniform(program, pitch)[0]];
                 const feet = this.getUniformLocation(program, 'feet[0]');
                 window.firstActor = () => [...this.getUniform(program, feet)];
@@ -325,26 +351,37 @@ def fixture_damage(page, url):
         key(page, "KeyP")
         wait(page, "document.body.innerText.includes('NPCs frozen')")
 
+    def wait_ticks(ticks):
+        wait(page, f"ticksSince({page.value('gameTick()')}) >= {ticks}")
+
     def walk(code, target):
         # Stop on the first rendered frame past the waypoint. Polling from
         # Python can overshoot the narrow gap beside the spawn wall.
-        reached = page.value(f"""(async () => {{
+        # The longest leg is under 15 m at 0.09 m/tick. Allow six game seconds.
+        page.value(f"""void (async () => {{
             const send = type => window.dispatchEvent(new KeyboardEvent(type, {{code:'{code}'}}));
             const frame = () => new Promise(requestAnimationFrame);
-            const start = performance.now();
+            const reached = () => {target};
+            const start = gameTick();
+            const state = window.walkState = {{ticks: 0}};
             send('keydown');
             try {{
-                while (!({target})) {{
-                    if (performance.now() - start > 12000) return false;
+                while (!reached() && state.ticks < 6 * 60) {{
                     await frame();
+                    state.ticks = ticksSince(start);
                 }}
             }} finally {{
                 send('keyup');
                 await frame();
             }}
-            return true;
+            state.position = camera();
+            state.reached = reached();
         }})()""")
-        assert reached, (code, target, page.value("camera()"))
+        # A walk can outlast one DevTools command. Use the real-time timeout
+        # only if the simulation stops advancing.
+        while "reached" not in (result := page.value("window.walkState")):
+            wait(page, f"'reached' in walkState || walkState.ticks !== {result['ticks']}")
+        assert result["reached"], (code, target, result)
 
     def brightness(size, dy=0, raw=False, dx=0, reload=False):
         page.value(f"window.probe = {{size:{size},dy:{dy},dx:{dx},raw:{int(raw)},reload:{int(reload)}}}")
@@ -365,9 +402,7 @@ def fixture_damage(page, url):
         for kind in ("mousePressed", "mouseReleased"):
             page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
         wait(page, f"document.body.innerText.includes('{remaining:02} / 12')")
-        # The LCD clock wraps every 3600 ticks. Let recoil and flash settle
-        # for 0.4 seconds of simulation time, independent of rendering speed.
-        wait(page, f"(gameTick() - {page.value('gameTick()')} + 3600) % 3600 >= 24")
+        wait_ticks(24)  # Let recoil and flash settle for 0.4 game seconds.
 
     start()
     # Face the blue spawn wall. The support arm used to fill the left
@@ -442,10 +477,15 @@ def fixture_damage(page, url):
     walk("KeyW", "camera()[1] > -6")
     aim(-2.1, -2.3, .78)
     before = page.value("solids")
+    south, north = page.value("[caseLight(63,73), caseLight(80,94)]")
+    assert south[0] == south[2] == 0 and south[1] > 0 and north[1] > 0, (south, north)
     for ammo in (11, 10, 9, 8):
         shoot(ammo)
     assert page.value("solids") == before - 1
     assert page.value("debris") == 1
+    opened = page.value("caseLight(63,73)")
+    assert opened[:2] == [0, 0] and opened[2] > 0, (south, opened)
+    assert page.value("caseLight(80,94)") == north, "unrelated cover changed"
     assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
 
     # One hit tears the grille and a vane. A second stalls just this impeller.
@@ -504,12 +544,13 @@ def fixture_damage(page, url):
     aim(0, 0, 1.5)
     side = page.value("camera()[0]")
     page.call("Input.dispatchKeyEvent", type="keyDown", code="KeyA")
-    wait(page, f"camera()[0] < {side} - .4", timeout=6)
+    wait_ticks(8)
+    assert page.value("camera()[0]") < side - .4, "KeyA did not move the player"
     page.call("Input.dispatchKeyEvent", type="keyDown", code="MetaLeft", key="Meta", modifiers=4)
     page.call("Input.dispatchKeyEvent", type="keyUp", code="MetaLeft", key="Meta")
-    time.sleep(.3)
+    wait_ticks(18)
     side = page.value("camera()[0]")
-    time.sleep(.5)
+    wait_ticks(30)
     assert abs(page.value("camera()[0]") - side) < .02, "Command left a movement key down"
 
 

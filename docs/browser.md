@@ -18,7 +18,9 @@ python3 tools/browser.py --serve 8000                 # then open http://localho
 
 The option includes [`NEU_BUILD_WEBGPU`](webgpu.md), and needs what that needs besides Emscripten: macOS, whose build writes the shaders in WGSL. The page can run on other systems that meet the requirements below.
 
-`build/release/site` is all that a web server needs, about 123 MB for both renderers. A normal launch downloads only the selected renderer and its models, about 77 MB for WebGPU or 67 MB for WebGL2. At first configuration, CMake looks for [trained models](play.md) in `$NEU_LOCAL/arena`, then `local/arena`, then the bundled `assets/arena/browser` if neither local location is configured. Specify `-DNEU_BROWSER_MODELS="$PWD/assets/arena/browser"` to use the bundled models even if a training run is incomplete. `-DNEU_BROWSER_SITE=<folder>` puts the page elsewhere. Browsers offer WebGPU only to pages from `https://` or from `localhost`.
+`build/release/site` is all that a web server needs, about 123 MB for both renderers. A normal launch downloads only the selected renderer and its models, about 77 MB for WebGPU or 67 MB for WebGL2.
+
+At first configuration, CMake looks for [trained models](play.md) in `$NEU_LOCAL/arena`, then `local/arena`, then the bundled `assets/arena/browser` if neither local location is configured. Specify `-DNEU_BROWSER_MODELS="$PWD/assets/arena/browser"` to use the bundled models even if a training run is incomplete. `-DNEU_BROWSER_SITE=<folder>` puts the page elsewhere. Browsers offer WebGPU only to pages from `https://` or from `localhost`.
 
 Use the [material network, map network and Neural Radiance field](training.md#models) for the current arena. The packer skips incompatible fields just as the desktop player does. If the bot policy is missing, the game uses scripted bots. The learned upscaler is optional.
 
@@ -61,11 +63,9 @@ To rehearse locally, run `python3 tests/tools/test_cd.py build/release/site` aft
 
 The Frontline title animates while the program and models load. It stays visible until the first refresh after the GPU completes a frame. Reduced motion keeps the title still. If the game fails to start or stops unexpectedly, the page shows a short reload message. Technical details go to the browser console. Unrelated browser errors leave the game running.
 
-A WebGPU release build with the codebook field has a 55.67 MB WebAssembly module and 21.12 MB of models. The module contains 0.60 MB of executable code. Four embedded texture packs take 35.63 MB, the meshes take 5.15 MB and the light grid takes 4.34 MB. Sizes vary with the build and models.
+Once the capability check succeeds, the page starts fetching the selected WebAssembly module and both loader scripts together. The model loader starts the shared 21.12 MB model download. With the bundled models, the WebGPU module is about 55.91 MB and the WebGL2 module is 45.64 MB. These sizes are before HTTP compression.
 
-For a smaller transfer, serve a Brotli-compressed variant of `neu.wasm` with `Content-Encoding: br` and `Content-Type: application/wasm`. Keep an uncompressed variant for clients that need it. At quality 5 the module transfers in 40.95 MB. The packed models shrink by only 0.35 MB.
-
-The biggest opportunity to shrink the module itself is to move the texture packs into cacheable assets. Splitting them out alone leaves the same total download. A smaller browser texture set or deferring the highest mip levels would also reduce initial traffic.
+Servers that support Brotli can also compress the modules. Serve them with `Content-Encoding: br` and `Content-Type: application/wasm` and keep the original for clients that need it.
 
 ## What it needs
 
@@ -88,6 +88,12 @@ WebGL2 Neural Radiance uses the same trained surface codes and 8 → 24 → 24 �
 The selected tier controls the arena resolution. WebGL2 draws the robots and weapon at 1920 × 1080. The shared CPU decoder expands the light and visibility grids once. WebGL2 evaluates the trained NEUH lighting network for each rigid part using transform feedback. The mesh shader combines the results with the learned NEUG vertex responses.
 
 Both backends use the same team poses, shot records, impact library and debris events. A broken lamp dims its diffuser and local spill. The first LCD hit freezes the picture and cracks the glass. The second cuts the picture and releases fragments. Turbine hits damage the fixed guard and moving blades. Cases break into 48 pieces. All of these use simulation ticks, independent of the selected FPS.
+
+### Bounced light after destruction
+
+The light grid was trained without the six removable cases. Metal, WebGPU and WebGL2 estimate how much diffuse light each standing case blocks within 1.5 m, using its projected area, distance and visibility from each probe. Breaking or restoring a case updates nearby probes from the original grid. Multiple cases can change together without accumulating errors between frames.
+
+The surface field was baked with intact cases and a second pass for the surfaces they covered. Around a new opening, the renderer increases only the contribution from surrounding ceiling banks that still have power. Direct lighting and strip outages keep their own visibility tests. This is a local approximation and does not retrace the room or require new training data.
 
 ### Neural Radiance in WebGL2
 
@@ -178,7 +184,7 @@ python3 tools/browser.py --picture build/last.png -- --no-neural --team-soak
 
 The browser checks exercise both GPU selections, automatic fallback, menu pacing and player controls. Chrome emulates phone screens in both orientations and tests simultaneous movement, aiming and firing. The hosted run requires WebGL2 and also checks forced WebGPU when the browser reports the required features.
 
-The WebGL2 damage checks fire through the mouse input path and read the arena before and after tone mapping. They check the memory and temporal toggles, filter execution during movement, the loss of illumination and preservation of the wall pattern when a lamp breaks, two hits on one LCD, a shattered case, a stalled turbine next to a running one, grille damage and debris after a direct hub hit, an overhead lamp, the reflected fighter and its transition to a fallen shadow. A separate check disables floating-point color attachments. The low tier uses a 640 × 360 world target and a 1920 × 1080 drawing buffer.
+The WebGL2 damage checks fire through the mouse input path and read the arena before and after tone mapping. They check the memory and temporal toggles, filter execution during movement, the loss of illumination and preservation of the wall pattern when a lamp breaks, two hits on one LCD, the local change in bounced light beside a shattered case and the unchanged light at a second case, a stalled turbine next to a running one, grille damage and debris after a direct hub hit, an overhead lamp, the reflected fighter and its transition to a fallen shadow. A separate check disables floating-point color attachments. The low tier uses a 640 × 360 world target and a 1920 × 1080 drawing buffer.
 
 Before the lighting update, a 3v3 match in Chrome 159 on an M2 Max produced these results over 2,400 frames at 1080p and 60 Hz.
 
