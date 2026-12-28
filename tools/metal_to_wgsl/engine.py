@@ -841,9 +841,9 @@ class Engine:
             self.fill(place, start[0], frame)
 
 
-def read_engine(database, sources, entries, cache, jobs):
+def read_engine(database, sources, entries, cache, jobs, *, backend=None):
     """Read the engine's sources. @entries is the stage of each entry point by name."""
-    todo = list(commands(database, sources, USES_GPU, cache))
+    todo = list(commands(database, sources, USES_GPU, cache, backend=backend))
     if not todo:
         raise Stop(f"{database} compiles no file that uses the GPU")
     first, *rest = todo

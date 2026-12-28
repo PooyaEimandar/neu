@@ -59,8 +59,10 @@
 #include "neu/gpu/metal/types.h"
 #elif defined(NEU_GPU_WEBGPU)
 #include "neu/gpu/webgpu/types.h"
+#elif defined(NEU_GPU_VULKAN)
+#include "neu/gpu/vulkan/types.h"
 #else
-#error "A program has one GPU backend: link neu::gpu_metal or neu::gpu_webgpu"
+#error "Choose neu::gpu_metal, neu::gpu_vulkan or neu::gpu_webgpu"
 #endif
 
 #include "neu/base/err.h"
@@ -544,6 +546,8 @@ static __always_inline void neu_scaler_release(neu_scaler_t scaler);
 #include "neu/gpu/metal/encode.h"
 #elif defined(NEU_GPU_WEBGPU)
 #include "neu/gpu/webgpu/encode.h"
+#elif defined(NEU_GPU_VULKAN)
+#include "neu/gpu/vulkan/encode.h"
 #endif
 
 #endif /* NEU_GPU_GPU_H */

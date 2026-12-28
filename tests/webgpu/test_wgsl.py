@@ -442,7 +442,7 @@ class Runs(Engine):
         self.out = self.folder / "out"
         (self.folder / "slots.json").write_text("{}")
         self.args = argparse.Namespace(
-            text=["case"], texts=self.folder, out=self.out, define=[], clang=CLANG, jobs=1,
+            text=["case"], texts=self.folder, out=self.out, define=[], clang=CLANG, jobs=1, vulkan=False, linux_webgpu=False,
             commands=self.write_engine(FIRST + SECOND))
         self.out.mkdir()
         self.assertEqual(self.files(), {})

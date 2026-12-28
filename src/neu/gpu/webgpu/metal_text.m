@@ -18,7 +18,9 @@
 #include "neu/scale/scale.h"
 
 /* The clock hold keeps its short text to itself. */
+#ifdef NEU_HOLD_SOURCE
 #include NEU_HOLD_SOURCE
+#endif
 
 static int print(const char *folder, const char *name, struct neu_bytes text)
 {
@@ -64,10 +66,12 @@ int main(int argc, char **argv)
 	}
 	for (tier = 0; tier < NEU_TIERS && !ret; tier++)
 		ret = print_tier(argv[1], tiers[tier], (enum neu_tier)tier);
+#ifdef NEU_HOLD_SOURCE
 	if (!ret)
 		ret = print(argv[1], "present", neu_embedded_present_metal());
 	if (!ret)
 		ret = print(argv[1], "hold", neu_bytes(source, strlen(source)));
+#endif
 	if (ret)
 		fprintf(stderr, "metal_text: %s\n", strerror(-ret));
 	return ret ? 1 : 0;

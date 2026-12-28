@@ -15,13 +15,19 @@ else()
   endif()
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
-  set(neu_wgsl_texts minimum low medium high present hold)
+  set(neu_wgsl_texts minimum low medium high)
   set(neu_wgsl_dir "${PROJECT_BINARY_DIR}/webgpu")
   file(MAKE_DIRECTORY "${neu_wgsl_dir}/metal")
 
-  add_executable(metal_text metal_text.m)
-  target_link_libraries(metal_text PRIVATE neu::renderer_metal neu::options)
-  target_compile_definitions(metal_text PRIVATE NEU_HOLD_SOURCE="${PROJECT_SOURCE_DIR}/src/neu/gpu/metal/hold.m")
+  if(APPLE)
+    list(APPEND neu_wgsl_texts present hold)
+    add_executable(metal_text metal_text.m)
+    target_link_libraries(metal_text PRIVATE neu::renderer_metal neu::options)
+    target_compile_definitions(metal_text PRIVATE NEU_HOLD_SOURCE="${PROJECT_SOURCE_DIR}/src/neu/gpu/metal/hold.m")
+  else()
+    neu_shader_text(metal_text NEU_GPU_WEBGPU neu::dawn)
+    set(neu_wgsl_args --linux-webgpu)
+  endif()
 
   list(TRANSFORM neu_wgsl_texts REPLACE "(.+)" "${neu_wgsl_dir}/metal/\\1.metal" OUTPUT_VARIABLE neu_metal_texts)
   add_custom_command(
@@ -51,7 +57,7 @@ else()
       --out "${neu_wgsl_dir}"
       # From one block of lights to the next in their buffer, for shaders that ask. It is 384
       # bytes on Metal, and Dawn binds at multiples of 256.
-      --define NEU_LIGHT_STEP=512
+      ${neu_wgsl_args} --define NEU_LIGHT_STEP=512
       ${neu_wgsl_texts}
     DEPENDS "${PROJECT_SOURCE_DIR}/tools/wgsl.py" ${neu_metal_texts} ${neu_wgsl_inputs}
     COMMENT "Writing the shaders in WGSL"

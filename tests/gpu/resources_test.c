@@ -575,11 +575,17 @@ NEU_TEST(a_frame_draws_what_a_kernel_prepared)
 	draw_color(&s, last);
 	neu_cmd_commit(last);
 	CHECK_OK(neu_cmd_drain(span, first, &last, &err), &err);
-	CHECK_GT(span[0], 0.0);
-	CHECK_GT(span[1], span[0]);
 	CHECK(!neu_cmd_failure(first));
-	CHECK_GT(neu_cmd_seconds(first), 0.0);
-	CHECK_LE(neu_cmd_seconds(first), span[1] - span[0]);
+	if (has_gpu_times(&s.gpu)) {
+		CHECK_GT(span[0], 0.0);
+		CHECK_GT(span[1], span[0]);
+		CHECK_GT(neu_cmd_seconds(first), 0.0);
+		CHECK_LE(neu_cmd_seconds(first), span[1] - span[0]);
+	} else {
+		CHECK_EQ(span[0], 0.0);
+		CHECK_EQ(span[1], 0.0);
+		CHECK_EQ(neu_cmd_seconds(first), 0.0);
+	}
 	CHECK_OK(neu_gpu_begin(&pass, &s.gpu, &err), &err);
 	neu_compute_texture(pass.enc, 0, s.color);
 	neu_compute_texture(pass.enc, 1, s.shadow);

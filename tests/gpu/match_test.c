@@ -3,14 +3,16 @@
  * modes with models that nobody trained. The long ones need the trained models.
  * Dawn checks every call, and what it finds fails the next frame.
  */
+#if defined(__APPLE__) && defined(NEU_GPU_WEBGPU)
 #include <mach/mach.h>
 #include <malloc/malloc.h>
+#endif
 
 #include "models.h"
+#include "shaders.h"
 #include "neu/base/half.h"
 #include "neu/base/le.h"
 #include "neu/base/text.h"
-#include "neu/gpu/webgpu/device.h"
 #include "neu/render/fighter.h"
 #include "neu/renderer/practice.h"
 #include "neu/world/arena/elimination/bots.h"
@@ -203,13 +205,19 @@ static void draw_tier(enum neu_tier tier)
 {
 	enum { SEED = 9, FRAMES = 130 };
 	struct neu_renderer r __cleanup(neu_renderer_destroy) = {};
+#ifdef NEU_GPU_WEBGPU
 	const struct neu_webgpu_groups *groups;
+#endif
 	struct neu_err err;
 	u32 mode;
+#ifdef NEU_GPU_WEBGPU
 	u64 made;
+#endif
 
 	load(&r, tier, false);
+#ifdef NEU_GPU_WEBGPU
 	groups = &r.gpu.session->groups;
+#endif
 	for (mode = 0; mode < 3; mode++) {
 		CHECK_OK(neu_renderer_use_volume(&r, mode == 1, &err), &err);
 		neu_renderer_use_networks(&r, mode != 2);
@@ -219,9 +227,13 @@ static void draw_tier(enum neu_tier tier)
 		check_light(&r);
 		check_picture(&r);
 		/* The same match once more binds nothing new. */
+#ifdef NEU_GPU_WEBGPU
 		made = groups->made;
+#endif
 		play(&r, SEED, FRAMES);
+#ifdef NEU_GPU_WEBGPU
 		CHECK_EQ(groups->made, made);
+#endif
 	}
 }
 
@@ -272,7 +284,10 @@ static void check_page(struct neu_renderer *r, size_t page, const u32 *frame)
 	CHECK(neu_renderer_preview(&preview, r));
 	CHECK_EQ(preview.index, page);
 	CHECK_EQ(preview.count, NEU_PRACTICE_MEMORY_LAYERS);
-	CHECK_GT(preview.timing.gpu_ms, 0.0);
+	if (has_gpu_times(&r->gpu))
+		CHECK_GT(preview.timing.gpu_ms, 0.0);
+	else
+		CHECK_EQ(preview.timing.gpu_ms, 0.0);
 	CHECK_EQ(preview.rgb, neu_gpu_buffer(&r->gpu, r->inspector.rgb));
 	shown = read_pixels(r, r->rgb, PIXELS);
 	CHECK_MEMEQ(shown, frame, (size_t)PIXELS * NEU_PIXEL_BYTES);
@@ -297,6 +312,7 @@ NEU_TEST(each_page_of_the_inspector_shows_and_times_its_stage)
 		check_page(&r, page, frame);
 }
 
+#if defined(__APPLE__) && defined(NEU_GPU_WEBGPU)
 /* The memory of this process, with what the GPU has for it. */
 static u64 footprint(void)
 {
@@ -411,3 +427,4 @@ NEU_TEST_IGNORED(renderers_come_and_go)
 	CHECK_LT(footprint(), before + ROOM);
 	CHECK_LT(heap(), heap_before + HEAP_ROOM);
 }
+#endif

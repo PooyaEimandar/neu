@@ -1,5 +1,6 @@
 """Exercise the default training plan and model installation without a GPU."""
 
+import os
 import struct
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import train
-from research.arena import train_frontline as pipeline
+from research.arena import cuda_train, train_frontline as pipeline
 from tools import neu
 
 
@@ -54,6 +55,65 @@ class Training(unittest.TestCase):
             pipeline.run(job, sys.executable)
         self.assertEqual(pipeline.pending()[0], job)
 
+    def test_linux_runs_available_stages_and_reports_missing_inputs(self):
+        root = self.arena.parent / "captures"
+        with patch.dict(os.environ, NEU_CAPTURES=str(root)), patch("builtins.print") as log:
+            jobs = pipeline.pending(linux=True)
+            self.assertEqual([j.trainer for j in jobs], ["material", "spatial", "gait", "bots"])
+            self.assertEqual(log.call_count, 6)
+            with self.assertRaisesRegex(SystemExit, "validation.f16"):
+                pipeline.pending(linux=True, only="temporal")
+            source = root / "temporal-01/train.f16"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"capture")
+            (source.parent / "validation.f16").write_bytes(b"held")
+            job, = pipeline.pending(linux=True, only="temporal")
+
+            def fit(work):
+                target = work.arena / job.files[0]
+                self.assertEqual((target.parent / "train.f16").read_bytes(), b"capture")
+                target.write_bytes(b"export")
+            with patch.object(sys, "platform", "linux"), patch.object(pipeline.Training, "temporal", fit):
+                pipeline.run(job, sys.executable)
+            self.assertEqual(source.read_bytes(), b"capture")
+            self.assertFalse(os.path.lexists(self.arena / "temporal-01/train.f16"))
+            self.assertEqual((self.arena / "embedded/frontline.neut").read_bytes(), b"export")
+
+    def test_cuda_radiance_uses_captures_and_checks_the_map_field(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "platform", "linux"):
+            work = pipeline.Training(Path(tmp), sys.executable)
+            capture = work.arena / "frontline-data-07"
+            capture.mkdir()
+            (capture / "field.sha256").write_text("old field")
+            field = work.arena / "frontline-volume-10"
+            field.mkdir()
+            (field / "world.neuv").write_bytes(b"new field")
+            with patch.object(work, "script") as run, patch("builtins.print") as log:
+                work.radiance()
+            self.assertEqual([c.args[0] for c in run.call_args_list],
+                             ["train_transfer", "train_codebook", "train_map"])
+            self.assertIn("different Neural Radiance field", log.call_args.args[0])
+
+    def test_linux_selects_cuda_and_does_not_force_cpu(self):
+        with patch.object(sys, "platform", "linux"), tempfile.TemporaryDirectory() as tmp, \
+                patch.object(neu, "call") as call:
+            work = pipeline.Training(Path(tmp), sys.executable)
+            work.material()
+            work.gear()
+            for args, kwargs in call.call_args_list:
+                self.assertEqual(args[0][1].name, "cuda_train.py")
+                self.assertNotIn("--cpu", args[0])
+                self.assertEqual(kwargs["env"]["NEU_LOCAL"], tmp)
+            self.assertEqual(call.call_count, 4)
+
+    def test_cuda_cannot_fall_back_to_cpu(self):
+        from unittest.mock import Mock
+        mx = Mock()
+        mx.cuda.is_available.return_value = False
+        with patch.object(sys, "platform", "linux"), self.assertRaisesRegex(SystemExit, "CUDA is unavailable"):
+            cuda_train.select_cuda(mx)
+        mx.set_default_device.assert_not_called()
+
     def test_transfer_field_must_match_capture(self):
         self.arena.mkdir()
         path = self.arena / "world.neuv"
@@ -78,7 +138,7 @@ class Training(unittest.TestCase):
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(b"weights")
 
-            with patch.object(pipeline.Training, job.trainer, produce):
+            with patch.object(sys, "platform", "darwin"), patch.object(pipeline.Training, job.trainer, produce):
                 pipeline.run(job, sys.executable)
             for name in job.files:
                 self.assertTrue((self.arena / name).is_file())

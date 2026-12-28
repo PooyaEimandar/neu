@@ -138,6 +138,13 @@ int player_weights(char out[NEU_PATH], struct neu_err *err)
 	const char *local = getenv("NEU_LOCAL");
 	char root[NEU_PATH];
 
+#ifdef NEU_GPU_VULKAN
+	/* The Linux build can run straight from a checkout. */
+	if (!local &&
+	    !neu_is_file(NEU_SOURCE_DIR "/local/arena/" PLAYER_MODE_CNN))
+		return neu_path_join(out, NEU_SOURCE_DIR,
+				     "assets/arena/browser", err);
+#endif
 	if (!local)
 		local = beside_bundle(root) ? root : NEU_SOURCE_DIR "/local";
 	return neu_path_join(out, local, "arena", err);

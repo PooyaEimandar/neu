@@ -171,6 +171,8 @@ static int open_adapter(struct neu_webgpu_device *device, struct neu_err *err)
 #if defined(__APPLE__)
 		/* Without a GPU, Dawn can otherwise give us its no-op adapter. */
 		.backendType = WGPUBackendType_Metal,
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+		.backendType = WGPUBackendType_Vulkan,
 #endif
 		.featureLevel = WGPUFeatureLevel_Core,
 		.powerPreference = WGPUPowerPreference_HighPerformance,

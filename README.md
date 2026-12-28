@@ -1,6 +1,6 @@
 # Neu
 
-Neu is a C23 rendering engine. Its first game, **Frontline**, is a 3v3 first-person shooter with destructible cover, dynamic lighting and five routes through an industrial arena. Play on macOS with Metal or WebGPU, or run the same game in a browser with WebAssembly and either WebGPU or WebGL2.
+Neu is a neural rendering engine. Its first game, **Frontline**, is a 3v3 first-person shooter with destructible cover, dynamic lighting and five routes through an industrial arena. Play on macOS with Metal or WebGPU, on Linux with Vulkan, or in a browser with WebAssembly and either WebGPU or WebGL2.
 
 [Dev journey](https://pooya.ai/notes/neu) · [Build and test](docs/build.md) · [Play and controls](docs/play.md) · [Browser setup](docs/browser.md) · [Train the models](docs/training.md)
 
@@ -21,12 +21,12 @@ The render mode changes how the scene is drawn. Bot decisions and robot animatio
 
 | Game system | Model or algorithm | What it does |
 | --- | --- | --- |
-| [Material shading](research/arena/train_light.py) | ReLU MLP | Predicts a material's colour from the light hitting it. Metal and WebGPU evaluate it per hit. WebGL2 builds a lookup table at startup. |
+| [Material shading](research/arena/train_light.py) | ReLU MLP | Predicts a material's colour from the light hitting it. Metal, Vulkan and WebGPU evaluate it per hit. WebGL2 builds a lookup table at startup. |
 | [Spatial lighting](research/arena/train_pyramid.py) | MLP exported as an interpolation table | Weights neighbouring samples to reconstruct the compressed light grid. |
 | [Neural Radiance](research/arena/train_transfer.py) | Autoencoder with a [k-means codebook](research/arena/train_codebook.py) | Encodes the arena's lighting as surface codes. The decoder combines a code with view angle, distance, shadow and muzzle flash to predict RGB. |
 | [Wall detail](research/arena/train_map.py) | Convolutional neural network (CNN) | Shades nearby walls using material scans and surface lighting. The shader combines the trained 3 × 3 filter into a single per-pixel calculation. |
 | [Temporal filtering and scene memory](research/arena/train_temporal.py) | Two MLPs with sigmoid outputs | One decides how much of the previous frame to keep. The other weighs a stored view when the player revisits a location. |
-| [Learned upscaling](research/arena/temporal_upscale.py) | One CNN per scale factor | On Metal and WebGPU, corrects colour and decides how much of the previous frame to reuse after adjusting for motion. |
+| [Learned upscaling](research/arena/temporal_upscale.py) | One CNN per scale factor | On Metal, Vulkan and WebGPU, corrects colour and decides how much of the previous frame to reuse after adjusting for motion. |
 | [Weapon and robot lighting](research/arena/train_gear_light.py) | Per-part MLP with [learned vertex weights](research/arena/train_looks.py) | Adjusts diffuse light, highlights and lamp contributions as each part moves. No Neural uses only the baked weights. |
 | [Robot shadows](research/arena/train_caster.py) | Hypernetwork and per-texel MLP | In Neural Radiance, pose and light direction set the weights for a standing robot's floor shadow. Fallen robots cast shadows from their meshes. |
 | [Robot animation](research/arena/train_gait.py) | Recurrent network trained with differentiable kinematics | Corrects foot placement, balance and body motion during turns, starts and stops. |
@@ -38,17 +38,17 @@ Frontline trains the Neural Radiance decoder and surface codes together for this
 
 ## Training
 
-On an Apple silicon Mac, install Python 3.11 or later and the desktop build tools below. Run this from the project root.
+Install Python 3.11 or later and the [build tools](docs/build.md) for your platform. Run this from the project root.
 
 ```sh
 python3 train.py
 ```
 
-This trains [all Frontline models](docs/training.md), including Neural Radiance, and reuses completed runs. The browser comes with trained models.
+MLX trains every model on Apple silicon and reuses completed runs. On [Linux with NVIDIA CUDA](docs/training.md#linux-with-nvidia-cuda), it trains every stage with available inputs. The browser and Vulkan builds include trained models.
 
 ## Run Frontline
 
-The desktop build needs macOS 14 or later, the Xcode command-line tools, CMake 3.28 or later and Ninja.
+The Mac builds need macOS 14 or later, the Xcode command-line tools, CMake 3.28 or later and Ninja.
 
 ### Metal
 
@@ -68,6 +68,18 @@ cmake --build --preset release --target app_webgpu
 open local/NeuPlayerWebGPU.app
 ```
 
+### Vulkan on Linux
+
+On x86-64 Linux, install Clang 19 or newer, CMake, Ninja, Python, Rust with Cargo and the [Vulkan 1.3 development files](docs/build.md#vulkan-on-linux). Render all three modes without a display using a fresh output directory.
+
+```sh
+CC=clang cmake -S . -B build/vulkan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNEU_BUILD_VULKAN=ON
+cmake --build build/vulkan --target neu_vulkan
+build/vulkan/bin/neu_vulkan --output build/vulkan/frames
+```
+
+For the [desktop player](docs/build.md#vulkan-on-linux), add `-DNEU_VULKAN_DESKTOP=ON` when configuring and build the `neu_player_vulkan` target.
+
 ### Browser WebGPU and WebGL2
 
 Install [Emscripten](docs/browser.md) on the build Mac. Open [localhost:8000](http://localhost:8000/) after starting the server. The default, [auto](http://localhost:8000/?gpu=auto), tries WebGPU first and falls back to WebGL2. Both start in Neural Radiance. [WebGL2 at 30 FPS](http://localhost:8000/?gpu=webgl2&fps=30) limits drawing while keeping the simulation at 60 Hz. Use [gpu=webgpu](http://localhost:8000/?gpu=webgpu) or [gpu=webgl2](http://localhost:8000/?gpu=webgl2) to force a renderer.
@@ -78,7 +90,7 @@ cmake --build --preset release --target app_browser
 python3 tools/browser.py --serve 8000
 ```
 
-Both desktop players support [LAN multiplayer](docs/play.md). The browser version plays locally with bots.
+The desktop players support [LAN multiplayer](docs/play.md). The browser version plays locally with bots.
 
 Every successful CI build of `main` goes to [nightly](https://pooya.ai/neu/nightly/). To tag that build and publish it to [stable](https://pooya.ai/neu/), use [Actions → CD → Run workflow](docs/browser.md#publish-a-release).
 

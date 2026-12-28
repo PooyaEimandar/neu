@@ -10,9 +10,11 @@ cmake --build --preset release
 ctest --preset release -R neu_webgpu
 ```
 
-The option is off by default, and off it changes nothing in what is built. It needs macOS, Python 3.9 or later and a C++ compiler for the linker. CMake downloads [Dawn](https://dawn.googlesource.com/dawn), Google's WebGPU, as the static library that its project releases, pinned to a release and checked against a SHA-256 like the [other dependencies](build.md). `-DNEU_DAWN_RELEASE=file:///<folder>` takes the two archives from a folder instead. It does not go together with `NEU_PATH_REFERENCE`: the path-traced reference stays with Metal.
+The option is off by default. Native builds need macOS or x86-64 Linux, Python 3.9 or later, Clang and a C++ linker. CMake downloads [Dawn](https://dawn.googlesource.com/dawn) as a static library, pinned to a release and checked against a SHA-256 like the [other dependencies](build.md). `-DNEU_DAWN_RELEASE=file:///<folder>` takes the archives from a local folder. The path-traced reference (`NEU_PATH_REFERENCE`) requires a separate Metal build.
 
 The native player and benchmarks require a Metal adapter on macOS. If no GPU is available, they stop before rendering. The shader compilation tests can still use Dawn's null backend.
+
+On Linux, set `CC=clang` and `CXX=clang++` before configuring. Dawn uses a Vulkan adapter for headless tests and benchmarks. The [Linux desktop player](build.md#vulkan-on-linux) uses the native Vulkan backend. The app and display sections below describe macOS.
 
 ## The app
 
@@ -174,7 +176,7 @@ Encoding a frame takes the CPU 1.7 to 2 times as long, about 0.1 ms more, and 1.
 `ctest -R neu_webgpu` runs these when the option is on:
 
 - `neu_webgpu_gpu_tests` runs the cases of the GPU layer in `tests/gpu`, which Metal runs in `neu_metal_tests`, and those of this backend in `webgpu_test.c`: bind groups, arguments, pending frames, errors, a lost device, and that nothing of a device stays behind. Its shaders are in `tests/gpu/shaders`.
-- `neu_webgpu_renderer_tests` decodes the light grid, which must be exact, and draws a short match on each tier in all modes, with the learned upscaler. It needs no trained models: `tests/gpu/models.c` writes small ones of made-up weights. The match begins in front of a case that was just shot to pieces, among fighters who soon fall, so every pass has work. The light that frames leave to the next ones must be numbers, the last frame must be a picture, and the match may not make a bind group when it is played again. Every page of the inspector must show something, have a time and leave the frame as it is.
+- `neu_webgpu_renderer_tests` decodes the light grid, which must be exact, and draws a short match on each tier in all modes, with the learned upscaler. It needs no trained models: `tests/gpu/models.c` writes small ones of made-up weights. The match begins in front of a case that was just shot to pieces, among fighters who soon fall, so every pass has work. The light that frames leave to the next ones must be numbers, the last frame must be a picture, and the match may not make a bind group when it is played again. Every inspector page must show an image and leave the frame unchanged. GPU timings must be positive on devices with timestamp queries and zero on devices without them.
 - `neu_webgpu_player_tests` runs the cases of the player that touch the GPU or the frame loop, which `neu_player_tests` runs on Metal, and those of the display, on a layer in no window: every frame is reported once with the time at which the system showed it, also after the display is gone, no frame is drawn while the GPU reads the last one, and a drawable, a surface or a device may be missing. It reads a drawable back and compares each byte with what Metal's display draws.
 - `neu_webgpu_construct_tests` runs a small kernel for each thing the tool translates on Metal and on Dawn, and compares the values.
 - `neu_webgpu_tests` compiles every entry point of every tier and makes its pipeline on Dawn's Null device, which has no GPU behind it, with WebGPU's default limits. It also tests the conversion of small values.

@@ -70,6 +70,20 @@ jobs:
           python3 tools/pages.py "${source[@]}" build/previous build/pages \
             --version "$version" --commit "$(git rev-parse HEAD)" --run "$SOURCE_RUN"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require all four renderer checks for this commit
+        id: renderers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Even on a manual promotion, check the CI run that built nightly.
+          run_id=$(jq -er '.run | numbers' build/pages/nightly/version.json)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" |
+            jq -e --arg sha "$(git rev-parse HEAD)" '
+              [.jobs[] | select(.head_sha == $sha and .conclusion == "success")
+                | .steps[] | select(.conclusion == "success") | .name] as $passed
+              | (["Test macOS Metal", "Test macOS Dawn", "Test Linux Vulkan", "Test Linux Dawn"] - $passed) as $missing
+              | if ($missing | length) == 0 then true else error("Missing renderer checks: \($missing | join(", "))") end'
       - name: Tag the tested commit
         id: tag
         if: github.event_name == 'workflow_dispatch'

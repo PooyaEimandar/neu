@@ -1,5 +1,6 @@
 """Training order and capture recipes for the project's train.py. Standard library only."""
 
+import hashlib
 import os
 import shutil
 import sys
@@ -41,9 +42,28 @@ def saved(path):
     return file.is_file() and file.stat().st_size > 0
 
 
-def pending():
+# The reference tracer runs on Metal. On Linux, read its raw captures from a
+# separate arena directory. Never write checkpoints or exports into the inputs.
+CAPTURES = {
+    "radiance": ("frontline-volume-09/layout.txt", "frontline-volume-09/grid.bin",
+                 "frontline-volume-09/response.f16", "frontline-data-07"),
+    "temporal": ("temporal-01/train.f16", "temporal-01/validation.f16"),
+    "memory": ("memory-01/train.f16", "memory-01/validation.f16"),
+    "caster": ("caster-train-01", "caster-held-01"),
+    "gear": ("looks-train-04", "looks-gap-01/seed-9"),
+    "upscale": ("upscale-data-02",),
+}
+
+
+def capture_root():
+    return Path(os.environ.get("NEU_CAPTURES") or neu.LOCAL / "captures").resolve()
+
+
+def pending(*, only=None, linux=False):
     jobs = []
     for job in JOBS:
+        if only and only != job.trainer:
+            continue
         if all(saved(neu.ARENA / name) for name in job.files):
             continue
         # Earlier spatial runs exported the field straight into the source tree.
@@ -54,6 +74,14 @@ def pending():
             path = neu.ARENA / name
             if path.parent.exists() or (job.embed and os.path.lexists(neu.ARENA / "embedded" / path.name)):
                 sys.exit(f"Keeping {path.parent} intact. Set NEU_LOCAL to a new folder for a fresh run.")
+        if linux:
+            missing = [path for path in CAPTURES.get(job.trainer, ()) if not (capture_root() / path).exists()]
+            if missing:
+                message = f"{job.name} requires captures in {capture_root()}: {', '.join(missing)}"
+                if only:
+                    sys.exit(message)
+                print(f"Skipping {job.name}. Missing captures in {capture_root()}: {', '.join(missing)}", flush=True)
+                continue
         jobs.append(job)
     return jobs
 
@@ -61,21 +89,43 @@ def pending():
 class Training:
     def __init__(self, folder, python):
         self.python = python
+        self.cuda = sys.platform == "linux"
         self.arena = folder / "arena"
         self.arena.mkdir()
         self.env = dict(os.environ, NEU_LOCAL=str(folder))
 
     def script(self, name, *args):
-        neu.call([self.python, neu.ROOT / f"research/arena/{name}.py", *args], cwd=neu.ROOT, env=self.env)
+        folder = neu.ROOT / "research/arena"
+        launcher = [folder / "cuda_train.py"] if self.cuda else []
+        neu.call([self.python, *launcher, folder / f"{name}.py", *args], cwd=neu.ROOT, env=self.env)
+
+    def inputs(self, job):
+        # Captures beside model outputs are linked individually during the fit.
+        # Remove those links before installing the completed model directories.
+        for name in CAPTURES.get(job.trainer, ()):
+            target = self.arena / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(capture_root() / name)
 
     def capture(self, test, preset="reference", **settings):
-        neu.run(preset, "neu_metal_tests", test, "--ignored", env=self.env | settings)
+        if not self.cuda:
+            neu.run(preset, "neu_metal_tests", test, "--ignored", env=self.env | settings)
 
     def material(self):
         self.script("train_light", self.arena / "frontline-light-01")
 
     def spatial(self):
-        self.capture("export_frontline_field")
+        if self.cuda:
+            output = self.arena / "frontline-spatial-04"
+            output.mkdir()
+            teacher = output / "teacher.rgba"
+            source = capture_root() / "frontline-spatial-04/teacher.rgba"
+            if source.is_file():
+                teacher.symlink_to(source)
+            else:
+                neu.call([neu.tool("release", "export_pyramid"), "--teacher", teacher], env=self.env)
+        else:
+            self.capture("export_frontline_field")
         self.script("train_pyramid")
         # The exporter writes assets/arena relative to its working directory.
         # Redirect that output into this run, leaving the shipped field untouched.
@@ -83,9 +133,25 @@ class Training:
         (root / "assets").mkdir()
         (root / "assets/arena").symlink_to(self.arena / "frontline-spatial-04")
         neu.call([neu.tool("release", "export_pyramid")], cwd=root, env=self.env)
+        if self.cuda:
+            teacher.unlink()
 
     def radiance(self):
-        self.script("build_frontline_world", "--no-package")
+        if not self.cuda:
+            self.script("build_frontline_world", "--no-package")
+            return
+        self.script("train_transfer")
+        self.script("train_codebook")
+        # The Metal map capture was lit by a particular field. A fresh CUDA
+        # fit can differ even with the same layout and training inputs.
+        record = self.arena / "frontline-data-07/field.sha256"
+        if record.is_file():
+            with (self.arena / "frontline-volume-10/world.neuv").open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if record.read_text().strip() != digest:
+                print("Warning: the map capture used a different Neural Radiance field.", flush=True)
+        self.script("train_map", self.arena / "frontline-data-07", self.arena / "frontline-07",
+                    "--steps", "24000")
 
     def temporal(self):
         self.capture("temporal_routes", NEU_TEMPORAL_TRAIN="1")
@@ -111,7 +177,7 @@ class Training:
         fitted = self.arena / "looks-response-03"
         self.capture("gear_reference", NEU_LOOKS_SEED="9", NEU_LOOKS_PASSES="4")
         self.capture("gear_records", NEU_LOOKS_SCENES="600", NEU_LOOKS_PASSES="2")
-        self.script("train_looks", data, self.arena / "looks-gap-01/seed-9", base, "--cpu")
+        self.script("train_looks", data, self.arena / "looks-gap-01/seed-9", base, *([] if self.cuda else ["--cpu"]))
         self.script("robot_looks", data, base, fitted, "--mode", "clamp", "--band", "1", "--down", "inf", "--terms", "l")
         self.script("train_gear_light", data, self.arena / "gear-light-01", "--base", fitted / "gear_response.neug")
 
@@ -153,7 +219,12 @@ def run(job, python):
         for name in ("frontline-light-01", "frontline-07", "frontline-volume-10"):
             if Path(name) not in folders and (neu.ARENA / name).is_dir():
                 (work / name).symlink_to(neu.ARENA / name)
+        if training.cuda:
+            training.inputs(job)
         getattr(training, job.trainer)()
+        if training.cuda:
+            for name in CAPTURES.get(job.trainer, ()):
+                (work / name).unlink()
         for name in job.files:
             if not saved(work / name):
                 sys.exit(f"Training did not produce {name}.")

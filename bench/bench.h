@@ -69,7 +69,7 @@ static inline double bench_percentile(double *samples, size_t count, double p)
 	return samples[(size_t)(p * (double)(count - 1) + 0.5)];
 }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(NEU_GPU_VULKAN) || defined(NEU_GPU_WEBGPU)
 /*
  * frame.<config>: the player's renderer over a scripted session (frames.c).
  * @local is the folder of the trained models. Every @every-th frame, the first

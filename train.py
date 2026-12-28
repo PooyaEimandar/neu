@@ -1,6 +1,7 @@
-"""Train all Frontline models on an Apple silicon Mac."""
+"""Train Frontline with MLX on Apple silicon or Linux with NVIDIA CUDA."""
 
 import argparse
+import os
 import platform
 import shutil
 import sys
@@ -10,19 +11,27 @@ from research.arena import train_frontline
 from tools import neu
 
 
-def train():
+def train(only=None):
     # For a separate run, export NEU_LOCAL="$PWD/local/run2" before training.
     # Keep it set when configuring CMake and launch the desktop player with
     # open -n --env NEU_LOCAL="$NEU_LOCAL" local/NeuPlayer.app.
-    jobs = train_frontline.pending()
+    linux = sys.platform == "linux"
+    jobs = train_frontline.pending(only=only, linux=linux)
     if not jobs:
-        print(f"Reusing existing Frontline models in {neu.ARENA}.")
+        print(f"No pending training with available inputs in {neu.ARENA}.")
         return
 
-    if sys.platform != "darwin" or platform.machine() != "arm64" or sys.version_info < (3, 11):
-        sys.exit("Training requires an Apple silicon Mac running Python 3.11 or later.")
-    if not all(shutil.which(tool) for tool in ("cmake", "ninja", "xcrun")):
-        sys.exit("Install CMake, Ninja and the Xcode command-line tools before training.")
+    if sys.version_info < (3, 11):
+        sys.exit("Training requires Python 3.11 or later.")
+    if linux and platform.machine() == "x86_64":
+        tools = ("cmake", "ninja", os.environ.setdefault("CC", "clang"))
+    elif sys.platform == "darwin" and platform.machine() == "arm64":
+        tools = ("cmake", "ninja", "xcrun")
+    else:
+        sys.exit("Training requires Apple silicon or Linux x86-64 with an NVIDIA GPU.")
+    for tool in tools:
+        if not shutil.which(tool):
+            sys.exit(f"Install {tool} before training.")
 
     # Keep MLX and NumPy separate from the system Python. No activation needed.
     print("Preparing the training environment…", flush=True)
@@ -31,6 +40,8 @@ def train():
     if not python.is_file():
         venv.create(env, with_pip=True)
     requirements = neu.ROOT / "research/arena/requirements.txt"
+    if linux:
+        requirements = requirements.with_name("requirements-cuda.txt")
     neu.call([python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", requirements])
 
     for i, job in enumerate(jobs, 1):
@@ -40,5 +51,7 @@ def train():
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    train()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", choices=[job.trainer for job in train_frontline.JOBS],
+                        help="train one stage, e.g. material, for a quick device check")
+    train(parser.parse_args().only)

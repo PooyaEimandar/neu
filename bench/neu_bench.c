@@ -541,7 +541,7 @@ int main(int argc, char **argv)
 		return bench_collapse();
 	if (neu_streq(name, "mesh.load"))
 		return bench_meshes();
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(NEU_GPU_VULKAN) || defined(NEU_GPU_WEBGPU)
 	if (neu_streq(name, "shader.text"))
 		return bench_shader_text(name);
 	if (neu_str_starts(name, "frame."))

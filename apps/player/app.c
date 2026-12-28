@@ -128,7 +128,11 @@ static struct SDL_Window *create_window(const char *api)
 	    /* The layer is the display's: SDL must not make one. */
 	    SDL_SetBooleanProperty(
 		    props,
+#ifdef NEU_GPU_VULKAN
+		    SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN,
+#else
 		    SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN,
+#endif
 		    true))
 		window = SDL_CreateWindowWithProperties(props);
 	SDL_DestroyProperties(props);

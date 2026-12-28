@@ -2,7 +2,11 @@
  * What the WebGPU backend does behind the GPU layer: the table of bind groups,
  * the ring of arguments, frames that are still pending, and Dawn's errors.
  */
+#if defined(__APPLE__)
 #include <mach/mach.h>
+#else
+#include <dirent.h>
+#endif
 
 #include "shaders.h"
 
@@ -295,6 +299,7 @@ NEU_TEST(a_lost_gpu_fails_every_call)
 /* How many threads this process has. A device of Dawn has some of its own. */
 static u32 count_threads(void)
 {
+#if defined(__APPLE__)
 	mach_msg_type_number_t nr;
 	thread_act_array_t threads;
 	u32 i;
@@ -305,6 +310,17 @@ static u32 count_threads(void)
 	vm_deallocate(mach_task_self(), (vm_address_t)threads,
 		      nr * sizeof(*threads));
 	return nr;
+#else
+	DIR *tasks = opendir("/proc/self/task");
+	struct dirent *entry;
+	u32 nr = 0;
+
+	CHECK(tasks);
+	while ((entry = readdir(tasks)))
+		nr += entry->d_name[0] != '.';
+	closedir(tasks);
+	return nr;
+#endif
 }
 
 NEU_TEST(the_device_goes_with_its_last_session)

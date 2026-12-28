@@ -4,6 +4,8 @@
 # For macOS that is a static library, built for macOS 12, for arm64 and x86-64.
 # It is C++ behind a C header. The engine calls it from C, and C++ is enabled
 # only so that the linker adds the runtime that Dawn needs.
+# On x86-64 Linux, the Ubuntu archive includes the headers, static library
+# and CMake package for the same release.
 #
 # For the browser, which has a WebGPU of its own, it is the package Emdawnwebgpu:
 # the same header over the browser's objects. It comes from the same release, so
@@ -34,6 +36,22 @@ if(EMSCRIPTEN)
   add_library(neu::dawn ALIAS neu_dawn)
   target_compile_options(neu_dawn INTERFACE "${neu_dawn_port}")
   target_link_options(neu_dawn INTERFACE "${neu_dawn_port}" -sDEFAULT_TO_CXX=1)
+  return()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(CXX)
+  find_package(Threads REQUIRED)
+  FetchContent_Declare(dawn_linux
+    URL "${NEU_DAWN_RELEASE}/Dawn-${neu_dawn_commit}-ubuntu-latest-Release.tar.gz"
+    URL_HASH SHA256=fe0c435ee5048207911c93fca51df1f095e5312837b129107b51d37c0019c621
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SOURCE_SUBDIR "neu-no-cmake-project")
+  FetchContent_MakeAvailable(dawn_linux)
+  find_package(Dawn CONFIG REQUIRED PATHS "${dawn_linux_SOURCE_DIR}/lib64/cmake/Dawn" NO_DEFAULT_PATH)
+  add_library(neu_dawn INTERFACE)
+  add_library(neu::dawn ALIAS neu_dawn)
+  target_link_libraries(neu_dawn INTERFACE dawn::webgpu_dawn Threads::Threads ${CMAKE_DL_LIBS})
   return()
 endif()
 

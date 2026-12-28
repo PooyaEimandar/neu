@@ -41,7 +41,9 @@ Mobile browsers start at **30 FPS** on the **Low** tier (640 × 360 world render
 
 ## GitHub Pages
 
-[CI](../.github/workflows/ci.yml) tests each push to `main`, builds both browser renderers and validates their WebAssembly modules. [CD](../.github/workflows/cd.yml) deploys the successful build to [nightly](https://pooya.ai/neu/nightly/). Pull requests run CI without publishing.
+[CI](../.github/workflows/ci.yml) tests Metal and Dawn WebGPU on macOS, and native Vulkan and Dawn WebGPU on Linux. It also builds both browser renderers, validates the WebAssembly modules and tests the game in Chrome. Pull requests run CI without publishing.
+
+After a successful push build on `main`, [CD](../.github/workflows/cd.yml) deploys the browser game to [nightly](https://pooya.ai/neu/nightly/). Before deploying nightly or tagging stable, CD checks that all four native renderer tests passed for the exact commit in the CI run that built nightly. Native executables stay out of the Pages site.
 
 The loading screen and menu show the version as `vYYYY.MM.DD.S`. The month and day use two digits. `S` counts whole seconds since midnight UTC without leading zeros. For example, `v2026.08.24.28696` means 07:58:16 UTC.
 
@@ -59,7 +61,7 @@ CD queues deployments and saves the combined site on `neu-pages` after checking 
 
 **Repository setup.** Select **Settings → Pages → GitHub Actions** and allow `main` in the `github-pages` environment. Allow the deployment workflow to write the generated `neu-pages` branch and create `v*` tags. Restrict other writes to trusted maintainers.
 
-To rehearse locally, run `python3 tests/tools/test_cd.py build/release/site` after building the game. It reads the workflow with Ruby’s YAML parser, runs its shell steps with a temporary Git remote, checks the combined site over loopback and simulates the GitHub CLI. It requires no GitHub credentials.
+To rehearse locally, run `python3 tests/tools/test_cd.py build/release/site` after building the game. It uses Ruby’s YAML parser and `jq`, runs the shell steps with a temporary Git remote, checks the combined site over loopback and simulates the GitHub CLI. It requires no GitHub credentials.
 
 **Model files.** The workflow uses the eight exported runtime files under `assets/arena/browser/`. They include the trained material, map, bot policy, four upscalers and a packed lighting field. To update the lighting field, run `build/release/bin/pack_field local/arena/frontline-volume-10/world.neuv assets/arena/browser/frontline-volume-10/world.neup`. Update the other exported files in their corresponding subdirectories. Keep one copy per model, using the current or [legacy filename](training.md#models). The browser downloads these weights as `models.data`. Anyone who can play can download them. Training datasets, checkpoints, logs and the rest of `local/` stay off the site.
 

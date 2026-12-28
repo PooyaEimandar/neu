@@ -679,7 +679,9 @@ static void dispatch(const struct dawn_lane *lane, WGPUCommandEncoder encoder,
 		.beginningOfPassWriteIndex = 0,
 		.endOfPassWriteIndex = 1,
 	};
-	const WGPUComputePassDescriptor desc = { .timestampWrites = &ticks };
+	const WGPUComputePassDescriptor desc = {
+		.timestampWrites = ticks.querySet ? &ticks : NULL,
+	};
 	const WGPUComputePassEncoder pass =
 		wgpuCommandEncoderBeginComputePass(encoder, &desc);
 	u32 i;
@@ -729,7 +731,8 @@ static WGPURenderPassEncoder begin_pass(const struct dawn_lane *lane,
 		.colorAttachmentCount = target->color != JOB_NONE,
 		.colorAttachments = &color,
 		.depthStencilAttachment = target->has_depth ? &depth : NULL,
-		.timestampWrites = first || last ? &ticks : NULL,
+		.timestampWrites = ticks.querySet && (first || last) ? &ticks :
+								       NULL,
 	};
 	WGPURenderPassEncoder pass;
 	WGPUTextureView image = NULL;
@@ -818,6 +821,9 @@ int dawn_lane_run(double *us, struct dawn_lane *lane, u32 times,
 	u32 k;
 	int ret;
 
+	if (us && !lane->dawn->ticks)
+		return neu_fail(err, -EOPNOTSUPP,
+				"GPU timing requires WebGPU timestamp queries");
 	refill(lane);
 	wgpuQueueSubmit(lane->dawn->queue, 0, NULL);
 	ret = dawn_finish(lane->dawn, err);

@@ -23,7 +23,8 @@ jobs:
       matrix:
         preset: [release, sanitize]
     env:
-      GPU_TESTS: '^neu_metal_tests\.|^neu_player_tests\.metal::'
+      METAL_TESTS: '^neu_metal_tests\.|^neu_player_tests\.metal::'
+      DAWN_TESTS: '^neu_webgpu'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,14 +33,69 @@ jobs:
           filter: blob:none
       - name: Install Ninja
         run: command -v ninja || brew install ninja
-      - name: Build
+      - name: Build Metal and include Dawn in release
         run: |
-          cmake --preset ${{ matrix.preset }} -DNEU_BUILD_PROOFS=OFF
+          cmake --preset ${{ matrix.preset }} -DNEU_BUILD_PROOFS=OFF \
+            -DNEU_BUILD_WEBGPU=${{ matrix.preset == 'release' && 'ON' || 'OFF' }}
           cmake --build --preset ${{ matrix.preset }}
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }} --no-tests=error -j "$(sysctl -n hw.ncpu)" -E "$GPU_TESTS"
-      - name: Test on the GPU
-        run: ctest --preset ${{ matrix.preset }} --no-tests=error -R "$GPU_TESTS"
+      # The player network tests share the loopback interface.
+      - name: Test core and player
+        run: ctest --preset ${{ matrix.preset }} --no-tests=error -j1 -E "$METAL_TESTS|$DAWN_TESTS"
+      - name: Test macOS Metal
+        run: ctest --preset ${{ matrix.preset }} --no-tests=error -R "$METAL_TESTS"
+      - name: Test macOS Dawn
+        if: matrix.preset == 'release'
+        run: ctest --preset release --no-tests=error -R "$DAWN_TESTS"
+
+  linux:
+    name: Linux (Vulkan and Dawn)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CC: clang-22
+      CXX: clang++-22
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      XDG_RUNTIME_DIR: /tmp/neu-runtime
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Install Vulkan, Mesa and SDL build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers spirv-tools \
+            pkg-config libcairo2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev
+          test -r "$VK_DRIVER_FILES"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+      - name: Build native Vulkan, the SDL player and Dawn WebGPU
+        run: |
+          cmake -S . -B build/renderers -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DNEU_BUILD_PROOFS=OFF -DNEU_BUILD_VULKAN=ON -DNEU_VULKAN_DESKTOP=ON \
+            -DNEU_VULKAN_ALLOW_CPU=ON -DNEU_BUILD_WEBGPU=ON
+          cmake --build build/renderers --parallel 4
+      - name: Test Linux core
+        run: ctest --test-dir build/renderers --output-on-failure --no-tests=error -E '^(neu_(vulkan|webgpu)_|vulkan_offline$)'
+      # Use Lavapipe for dispatch, drawing, light decoding and HUD tests.
+      # Long gameplay sequences run on a hardware GPU.
+      - name: Test Linux Vulkan
+        shell: bash
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+        run: |
+          find build/renderers/{vulkan-shaders,vulkan-tests,apps/app_vulkan} -name '*.spv' -print0 \
+            | xargs -0 -n 1 spirv-val --target-env vulkan1.3
+          ctest --test-dir build/renderers --no-tests=error --output-on-failure \
+            -R '^neu_vulkan_(gpu_tests\.|display_tests\.|renderer_tests\.(levels|pyramid)::)'
+          if grep -F 'Validation Error' build/renderers/Testing/Temporary/LastTest.log; then exit 1; fi
+      - name: Test Linux Dawn
+        run: |
+          ctest --test-dir build/renderers --no-tests=error --output-on-failure \
+            -R '^neu_webgpu_(gpu_tests\.|renderer_tests\.(levels|pyramid)::)'
 
   proofs:
     name: Proofs

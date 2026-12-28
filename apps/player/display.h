@@ -3,7 +3,8 @@
  * rendered it. A queue of the display's own shows the menu and the inspector.
  *
  * This is plain C for the frame loop. Each backend defines it in a file of its
- * own, except what it says of presents.c: Metal in metal/display.m, and WebGPU in
+ * own, apart from presents.c. Metal uses metal/display.m, Vulkan uses
+ * apps/app_vulkan/display.c and WebGPU uses
  * apps/app_webgpu/display.m and, for a page, in apps/app_browser/display.c. A
  * function opens its own autorelease pool where it needs one.
  */

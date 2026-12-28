@@ -96,7 +96,8 @@ def main():
     ap.add_argument("--keep", type=float, default=0.5)
     ap.add_argument("--prior", type=float, default=0.02, help="vertex and clamp: train_looks.py's pull")
     a = ap.parse_args()
-    mx.set_default_device(mx.cpu)
+    if sys.platform != "linux":
+        mx.set_default_device(mx.cpu)
     if os.path.exists(a.out):
         sys.exit(f"{a.out} exists; choose a new run directory")
     mx.random.seed(171)
