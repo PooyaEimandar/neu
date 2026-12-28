@@ -5,6 +5,7 @@
 #include "export_pyramid.h"
 
 #include "local.h"
+#include "neu/base/embed.h"
 #include "neu/base/file.h"
 #include "neu/base/parallel.h"
 #include "neu/base/text.h"
@@ -275,6 +276,48 @@ out:
 	return ret;
 }
 
+/* The shipped pyramid is lossless. Recover its training samples on hosts
+ * without the reference tracer by inverting neu_export_sample().
+ */
+NEU_EMBED(neu_embed_frontline_neus);
+
+static int write_teacher(const char *path, struct neu_err *err)
+{
+	const size_t count = (size_t)NEU_FIELD_SAMPLES * 4;
+	u16 *values __free(free) = neu_alloc_array(count, sizeof(*values));
+	u8 *rgba __free(free) = neu_alloc(count);
+	struct neu_field field;
+	FILE *out;
+	int ret;
+
+	ret = neu_field_parse(&field, NEU_EMBED_BYTES(neu_embed_frontline_neus),
+			      err);
+	if (ret)
+		return ret;
+	neu_field_decode(values, &field);
+	for (size_t i = 0; i < count; i += 4) {
+		const int green = values[i];
+		const int red = values[i + 1] + green - 255;
+		const int blue = values[i + 2] + green - 255;
+
+		if ((u32)red > 255 || green > 255 || (u32)blue > 255 ||
+		    values[i + 3] > 255)
+			return neu_fail(err, -EBADMSG,
+					"Invalid lighting sample");
+		rgba[i] = (u8)red;
+		rgba[i + 1] = (u8)green;
+		rgba[i + 2] = (u8)blue;
+		rgba[i + 3] = (u8)values[i + 3];
+	}
+	ret = neu_create_new_file(&out, path, err);
+	if (ret)
+		return ret;
+	ret = neu_write_all(out, rgba, count, err);
+	if (fclose(out) && !ret)
+		return neu_fail_os(err, errno, path);
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
 	bool uniform = false;
@@ -284,6 +327,16 @@ int main(int argc, char **argv)
 	int ret;
 	int i;
 
+	if (argc >= 2 && neu_streq(argv[1], "--teacher")) {
+		if (argc != 3) {
+			pr_err("Usage: export_pyramid --teacher FILE");
+			return 2;
+		}
+		ret = write_teacher(argv[2], &err);
+		if (ret)
+			pr_err("Error: %s", err.msg);
+		return ret ? 1 : 0;
+	}
 	for (i = 0; i < argc; i++)
 		uniform |= neu_streq(argv[i], "--uniform");
 	ret = arena_dir(arena, &err);

@@ -22,7 +22,7 @@ simulation's; only the drawn pose changes.
 
     python3 research/arena/train_gait.py local/arena/gait-01
 
-Runs on the CPU. Writes gait.neuw (copy it to assets/arena), check.bin for
+Writes gait.neuw (copy it to assets/arena), check.bin for
 `neu_render_tests --ignored gait_matches_mlx`, the float weights, and run.json
 with the scores of the rules alone and of the network on held-out play.
 """
@@ -373,21 +373,24 @@ def main():
     ap.add_argument("--steady", type=float, default=4.0)
     ap.add_argument("--calm", type=float, default=0.25)
     a = ap.parse_args()
-    mx.set_default_device(mx.cpu)
+    if sys.platform != "linux":
+        mx.set_default_device(mx.cpu)
     if os.path.exists(a.out):
         sys.exit(f"{a.out} exists; choose a new run directory")
     rng = np.random.default_rng(171)
     held = play(np.random.default_rng(9), 128, 360)
-    print("rules  ", json.dumps(score(None, *held)), flush=True)
-    results = {"args": vars(a), "rules": score(None, *held), "log": []}
+    rules = score(None, *held)
+    print("rules  ", json.dumps(rules), flush=True)
+    results = {"args": vars(a), "rules": rules, "log": []}
     w = {"first": rng.normal(0, 1 / np.sqrt(INPUTS), (INPUTS, HIDDEN)), "first_bias": np.zeros(HIDDEN),
          "mix": rng.normal(0, np.sqrt(2 / HIDDEN), (HIDDEN, HIDDEN)), "mix_bias": np.zeros(HIDDEN),
          "last": rng.normal(0, 0.01, (HIDDEN, OUTPUTS)), "last_bias": np.zeros(OUTPUTS)}
     w = {k: mx.array(v.astype(np.float32)) for k, v in w.items()}
     opt = optim.Adam(learning_rate=optim.cosine_decay(3e-3, a.steps, 1e-4))
     grad = mx.value_and_grad(lambda w, m, y, i: loss_of(w, m, y, i, a))
-    # A one-step check never reuses the compiled CPU kernels.
-    if a.steps > 1:
+    # Compiling the entire unrolled trajectory produces a huge CUDA graph.
+    # On CUDA, let MLX run the individual kernels and cache their graphs.
+    if a.steps > 1 and mx.default_device() == mx.cpu:
         grad = mx.compile(grad)
     pool = play(rng, 3000, a.ticks)
     begin = time.time()

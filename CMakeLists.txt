@@ -23,17 +23,29 @@ option(NEU_BUILD_EXAMPLES "Build the session, capture and export tools" ON)
 option(NEU_BUILD_BENCH "Build the benchmarks" ON)
 option(NEU_PATH_REFERENCE "Compile the offline path-traced reference and capture kernels" OFF)
 option(NEU_BUILD_WEBGPU "Build the renderer for WebGPU too, with its shaders in WGSL, and fetch Dawn" OFF)
+option(NEU_BUILD_VULKAN "Build the native Vulkan renderer and offline player" OFF)
+option(NEU_VULKAN_DESKTOP "Also build the SDL desktop player for Vulkan" OFF)
 option(NEU_BUILD_BROWSER "Build the game for the browser too, on WebGPU, with Emscripten" OFF)
 option(NEU_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 
-# The player for the desktop runs where its overlay is written, which is AppKit's
-# so far.
+# The AppKit player and the optional Linux desktop player have separate overlays.
 set(NEU_BUILD_PLAYER ${APPLE})
+if(NEU_VULKAN_DESKTOP)
+  set(NEU_BUILD_VULKAN ON)
+endif()
+if(NEU_BUILD_VULKAN)
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR EMSCRIPTEN)
+    message(FATAL_ERROR "The native Vulkan shader build needs Clang. Set CC=clang before configuring.")
+  endif()
+  if(NEU_PATH_REFERENCE)
+    message(FATAL_ERROR "The reference tracer requires the Metal build.")
+  endif()
+  find_package(Vulkan 1.3 REQUIRED)
+  set(NEU_SPIRV "${PROJECT_BINARY_DIR}/shader-tools/debug/neu-spirv")
+endif()
 
-# The game for the browser takes two builds. Only macOS can write its shaders in
-# WGSL, so the first one does that and starts the second one with Emscripten:
-# apps/app_browser has the target that does. NEU_WGSL_TABLE names what the first
-# one wrote.
+# The macOS build writes the browser's WGSL table including presentation.
+# apps/app_browser passes it to the Emscripten build as NEU_WGSL_TABLE.
 if(NEU_BUILD_BROWSER)
   set(NEU_BUILD_WEBGPU ON)
   if(EMSCRIPTEN)
@@ -46,7 +58,12 @@ if(NEU_BUILD_BROWSER)
     message(FATAL_ERROR "NEU_BUILD_BROWSER needs macOS, which writes the shaders in WGSL")
   endif()
 elseif(NEU_BUILD_WEBGPU AND NOT APPLE)
-  message(FATAL_ERROR "NEU_BUILD_WEBGPU needs macOS. For the browser there is NEU_BUILD_BROWSER")
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    message(FATAL_ERROR "Native Dawn requires macOS or x86-64 Linux")
+  endif()
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "Linux WebGPU shader generation requires Clang. Set CC=clang before configuring.")
+  endif()
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -64,6 +81,9 @@ include(Embed)
 include(Tests)
 
 add_subdirectory(src/neu)
+if(NEU_BUILD_VULKAN)
+  add_subdirectory(apps/app_vulkan)
+endif()
 
 if(NEU_BUILD_PLAYER)
   add_subdirectory(apps/player)

@@ -151,14 +151,17 @@ def read(job):
             "numbers": numbers, "names": names, "globals": globals_}
 
 
-def commands(database, sources, wanted, cache):
-    """How the build compiles each source file in the folders @sources with @wanted in it. The
-    renderer is compiled for each backend, and what it does on Metal is what counts."""
+def commands(database, sources, wanted, cache, *, backend=None):
+    """Select the renderer providing this build's shader bindings.
+    The bootstrap executable also compiles practice.c and must be excluded."""
     for entry in json.loads(Path(database).read_text()):
         file = Path(entry["directory"], entry["file"]).resolve()
-        if not any(file.is_relative_to(folder) for folder in sources) or \
-                OTHER_BACKEND.search(entry["command"]) or \
-                not wanted.search(file.read_text()):
+        if backend:
+            if f"-DNEU_GPU_{backend}=1" not in entry["command"] or "-DNEU_SHADER_BOOTSTRAP" in entry["command"]:
+                continue
+        elif OTHER_BACKEND.search(entry["command"]):
+            continue
+        if not any(file.is_relative_to(folder) for folder in sources) or not wanted.search(file.read_text()):
             continue
         words, skip = [], False
         for word in shlex.split(entry["command"]):

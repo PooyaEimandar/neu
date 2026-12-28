@@ -10,9 +10,11 @@ cmake --build --preset release
 ctest --preset release -R neu_webgpu
 ```
 
-The option is off by default, and off it changes nothing in what is built. It needs macOS, Python 3.9 or later and a C++ compiler for the linker. CMake downloads [Dawn](https://dawn.googlesource.com/dawn), Google's WebGPU, as the static library that its project releases, pinned to a release and checked against a SHA-256 like the [other dependencies](build.md). `-DNEU_DAWN_RELEASE=file:///<folder>` takes the two archives from a folder instead. It does not go together with `NEU_PATH_REFERENCE`: the path-traced reference stays with Metal.
+The option is off by default. Native builds need macOS or x86-64 Linux, Python 3.9 or later, Clang and a C++ linker. CMake downloads [Dawn](https://dawn.googlesource.com/dawn) as a static library, pinned to a release and checked against a SHA-256 like the [other dependencies](build.md). `-DNEU_DAWN_RELEASE=file:///<folder>` takes the archives from a local folder. The path-traced reference (`NEU_PATH_REFERENCE`) requires a separate Metal build.
 
 The native player and benchmarks require a Metal adapter on macOS. If no GPU is available, they stop before rendering. The shader compilation tests can still use Dawn's null backend.
+
+On Linux, set `CC=clang` and `CXX=clang++` before configuring. Dawn uses a Vulkan adapter for headless tests and benchmarks. The [Linux desktop player](build.md#vulkan-on-linux) uses the native Vulkan backend. The app and display sections below describe macOS.
 
 ## The app
 

@@ -20,6 +20,7 @@ from metal_to_wgsl.types import Stop  # noqa: E402
 
 def main():
     out, clang = Path(sys.argv[1]).resolve(), sys.argv[2]
+    compiler = sys.argv.pop(3).split("=", 1)[1] if sys.argv[3].startswith("--vulkan=") else None
     texts = []
     for path in map(Path, sys.argv[3:]):
         folder = out / path.stem
@@ -28,7 +29,12 @@ def main():
             texts.append((path.stem, path.read_text(), translate(path, folder, clang)))
         except Stop as stop:
             sys.exit(f"{path}: {stop.why}")
-    (out / "shaders_table.c").write_text(table.write(texts))
+    if compiler:
+        from metal_to_wgsl import spirv
+        code = spirv.write(texts, compiler)
+    else:
+        code = table.write(texts)
+    (out / "shaders_table.c").write_text(code)
 
 
 if __name__ == "__main__":

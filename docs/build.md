@@ -1,6 +1,6 @@
 # Build and test
 
-You need the Xcode command-line tools, CMake 3.28 or later and Ninja. The compiler must know C23's `constexpr` and `#embed`, as Clang does since version 19. What is built runs on macOS 14 or later.
+On macOS, install the Xcode command-line tools, CMake 3.28 or later and Ninja. The compiler must know C23's `constexpr` and `#embed`, as Clang does since version 19. The Mac player runs on macOS 14 or later. Linux builds use [Vulkan](#vulkan-on-linux).
 
 CMake downloads the dependencies itself, pinned to a commit or a release and checked against a SHA-256:
 
@@ -8,14 +8,14 @@ CMake downloads the dependencies itself, pinned to a commit or a release and che
 | --- | --- | --- |
 | [SDL 3.4.22](https://github.com/libsdl-org/SDL) | zlib | The player's window, input and captured cursor. Linked statically, without its renderers and the devices the game does not read |
 | [cgltf 1.15](https://github.com/jkuhlmann/cgltf) | MIT | Reads the three GLB meshes |
-| [Dawn v20261222.150506](https://dawn.googlesource.com/dawn) | BSD-3-Clause | WebGPU, as the static library of its release. Only with `-DNEU_BUILD_WEBGPU=ON` |
+| [Dawn v20261222.150506](https://dawn.googlesource.com/dawn) | BSD-3-Clause | Native WebGPU on macOS (Metal) and x86-64 Linux (Vulkan) |
 | Emdawnwebgpu, of the same release | BSD-3-Clause and MIT | The same header over the WebGPU of a browser. Only with `-DNEU_BUILD_BROWSER=ON` |
 | [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo) | IJG and BSD | Only the offline packers, with `-DNEU_BUILD_PACKER=ON` |
 | [astcenc 5.7.1](https://github.com/ARM-software/astc-encoder) | Apache-2.0 | Only the offline packers on macOS, with `-DNEU_BUILD_PACKER=ON` |
 
-An app carries the licences of the libraries in it, in `Contents/Resources/Licenses.txt`. `neu_player_app()` names them.
+A Mac app carries the licences of the libraries in it, in `Contents/Resources/Licenses.txt`. `neu_player_app()` names them.
 
-The portable libraries (`src/neu` without `src/neu/renderer` and the backends in `src/neu/gpu`) need only cgltf. SDL is fetched and built only where there is a player, which is on macOS.
+The portable libraries (`src/neu` without `src/neu/renderer` and the backends in `src/neu/gpu`) need only cgltf. Only the Mac and Linux desktop players need SDL.
 
 ```sh
 cmake --preset release
@@ -32,7 +32,29 @@ ctest --preset release
 | `x86_64` | Release for Intel Macs. Runs under Rosetta and checks the SSE code paths. |
 | `wasm` | The portable libraries and their tests for WebAssembly: `emcmake cmake --preset wasm`, then run tests with `node`. |
 
-Four cache options change what is built. `-DNEU_TEXTURES=rgba` embeds the lossless RGBA8 material arrays in place of ASTC, for GPUs without ASTC; it is the default for any build that can run on an Intel Mac, such as the `x86_64` preset. `-DNEU_BUILD_PACKER=ON` builds the offline packers and the `materials` target. It needs a C++ compiler, because Arm publishes astcenc only as C++. See [Assets](assets.md). `-DNEU_BUILD_WEBGPU=ON` builds the renderer for WebGPU too, with its shaders, tests, benchmark and app (the target `app_webgpu`) on Dawn, which needs a C++ compiler for the linker. See [WebGPU](webgpu.md). `-DNEU_BUILD_BROWSER=ON` includes that and adds the target `app_browser`, which builds the game for web browsers with Emscripten. See [The browser](browser.md).
+The following options control the Mac and browser builds. `-DNEU_TEXTURES=rgba` embeds the lossless RGBA8 material arrays in place of ASTC, for GPUs without ASTC; it is the default for any build that can run on an Intel Mac, such as the `x86_64` preset. `-DNEU_BUILD_PACKER=ON` builds the offline packers and the `materials` target. It needs a C++ compiler, because Arm publishes astcenc only as C++. See [Assets](assets.md). `-DNEU_BUILD_WEBGPU=ON` builds the renderer for WebGPU too, with its shaders, tests, benchmark and app (the target `app_webgpu`) on Dawn, which needs a C++ compiler for the linker. See [WebGPU](webgpu.md). `-DNEU_BUILD_BROWSER=ON` includes that and adds the target `app_browser`, which builds the game for web browsers with Emscripten. See [The browser](browser.md).
+
+## Vulkan on Linux
+
+Use x86-64 Linux, CMake 3.28 or later, Ninja, Python 3.9 or later, Clang 19 or later with C23 `#embed` support, and Rust 1.87 or later with Cargo. Install the Vulkan 1.3 headers and loader (`libvulkan-dev` on Ubuntu) and the driver for your GPU. The renderer needs hardware Vulkan 1.3 with dynamic rendering, FP16 shaders, 16-bit buffer storage and queue timestamps. We tested on Ubuntu with Clang 23.1.8. For a Release build with ThinLTO, set `LDFLAGS=-fuse-ld=lld` before configuring if your default linker lacks the LLVM plugin.
+
+The [offline build](../README.md#vulkan-on-linux) links the native Vulkan loader directly. At build time Clang and Python translate the shared shaders to WGSL, then [Naga](../tools/spirv/Cargo.toml) compiles them to SPIR-V. Cargo fetches the locked compiler dependencies on the first build. The executable uses the embedded SPIR-V and runs without Dawn, SDL or a display server.
+
+`neu_vulkan` plays a short scripted sequence and prints a checksum for each 1920 × 1080 frame. Omit `--output` to skip the PPM files. Pass `--light local/arena/frontline-light-01/light.neul` to try a trained material model. To run all tests, build without `--target` and run `ctest --test-dir build/vulkan --output-on-failure`.
+
+For a desktop, install pkg-config, Cairo development headers and SDL's build dependencies for X11 or Wayland. For example, an Ubuntu X11 build uses `libcairo2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev`. From the offline build above, run
+
+```sh
+cmake -S . -B build/vulkan -DNEU_VULKAN_DESKTOP=ON
+cmake --build build/vulkan --target neu_player_vulkan
+build/vulkan/bin/neu_player_vulkan
+```
+
+The desktop player uses the shared controls, LAN code and menus. SDL creates the surface. Vulkan composites the Cairo HUD and copies the frame to a swapchain image. The display test exercises the compositor without a window. With no local map it reads the models in `assets/arena/browser`. Set `NEU_LOCAL` only to point it at a complete run containing an `arena` directory.
+
+To test [Dawn WebGPU](webgpu.md) on the same machine, add `-DNEU_BUILD_WEBGPU=ON` and set `CXX=clang++` when configuring. The two renderers build independently. Only WebGPU links Dawn.
+
+Linux CI explicitly enables `-DNEU_VULKAN_ALLOW_CPU=ON` for Mesa Lavapipe. It validates SPIR-V and runs the GPU, light decoding and HUD tests without a display. Use hardware for the full match and offline replay tests. Software Vulkan devices are disabled by default in the native player.
 
 ## The code
 

@@ -1,0 +1,6 @@
+-r requirements.txt
+mlx[cuda13]==0.32.0
+# Headers for MLX's runtime-compiled CUDA kernels, including on driver-only hosts.
+nvidia-cuda-runtime>=13,<14
+nvidia-cuda-crt>=13,<14
+nvidia-cuda-cccl>=13,<14

@@ -2,6 +2,13 @@
  * The renderer: its shader source, what the shaders are told about a frame, and
  * the passes of the world.
  */
+/* glibc exposes memmem() with the GNU extensions. Keep that local to
+ * this file, since _GNU_SOURCE also changes the signature of strerror_r().
+ */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "neu/renderer/practice.h"
 
 #include <stdarg.h>

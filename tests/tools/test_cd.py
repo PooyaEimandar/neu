@@ -18,11 +18,36 @@ from browser import serve
 from pages import GAME
 
 
+def workflow_jobs(name):
+    return json.loads(subprocess.check_output([
+        "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0])['jobs'])",
+        ROOT / ".github/workflows" / name]))
+
+
+def check_renderers(repo, env, script, ci):
+    # Both channels must verify the same CI run. Use the step names in CI so
+    # a rename that breaks the deployment check fails the rehearsal too.
+    def verify(*, omit=None, sha=env["GITHUB_SHA"], conclusion="success"):
+        jobs = []
+        for job in ("test", "linux"):
+            steps = [{"name": s["name"], "conclusion": "skipped" if s["name"] == omit else "success"}
+                     for s in ci[job]["steps"] if "name" in s]
+            jobs.append(dict(head_sha=sha, conclusion=conclusion, steps=steps))
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=repo,
+                              env=env | {"CI_JOBS": json.dumps({"jobs": jobs})},
+                              capture_output=True, text=True, timeout=10)
+
+    verify().check_returncode()
+    for name in ("Test macOS Metal", "Test macOS Dawn", "Test Linux Vulkan", "Test Linux Dawn"):
+        result = verify(omit=name)
+        assert result.returncode and name in result.stderr, result
+    assert verify(sha="0" * 40).returncode
+    assert verify(conclusion="failure").returncode
+
+
 def rehearse(site, root):
-    # Use the runner's Ruby YAML parser to execute the actual commands in CD.
-    workflow = ROOT / ".github/workflows/cd.yml"
-    jobs = json.loads(subprocess.check_output([
-        "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0])['jobs'])", workflow]))
+    jobs = workflow_jobs("cd.yml")
+    ci = workflow_jobs("ci.yml")
     assert jobs["release"]["needs"] == "deploy"
     assert "workflow_dispatch" in jobs["release"]["if"]
     steps = {s["id"]: s for job in jobs.values() for s in job["steps"] if "id" in s}
@@ -36,7 +61,8 @@ def rehearse(site, root):
                GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_COMMITTER_DATE=date.isoformat(),
                GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
                GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org",
-               GH_REPO="local/game", VERSION=version, GITHUB_OUTPUT=str(root / "output"))
+               GH_REPO="local/game", GITHUB_REPOSITORY="local/game", VERSION=version,
+               GITHUB_OUTPUT=str(root / "output"))
 
     def run(folder, *cmd, **extra):
         return subprocess.check_output(cmd, cwd=folder, env=env | extra, text=True, timeout=90).strip()
@@ -56,6 +82,18 @@ def rehearse(site, root):
     run(seed, "git", "push", origin, "main")
     env["GITHUB_SHA"] = run(seed, "git", "rev-parse", "HEAD")
 
+    cli = root / "gh"
+    cli.write_text("""#!/bin/bash
+case "$1 $2" in
+  "api repos/$GH_REPO/actions/runs/1/jobs?per_page=100") echo "$CI_JOBS" ;;
+  "api repos/$GH_REPO/commits/$VERSION") git rev-parse "$VERSION^{commit}" ;;
+  "release view") test -e "$HOME/release" ;;
+  "release create") echo "$*" >> "$HOME/release" ;;
+  *) exit 2 ;;
+esac
+""")
+    cli.chmod(0o700)
+
     for number, event in enumerate(("workflow_run", "workflow_dispatch"), 1):
         repo = root / event
         run(root, "git", "clone", "--no-tags", origin, repo)
@@ -65,6 +103,7 @@ def rehearse(site, root):
             (build / "game").symlink_to(site)
         step(repo, "stage", SOURCE_RUN=str(number), GITHUB_EVENT_NAME=event)
         assert (root / "output").read_text().splitlines()[-1] == "version=" + version
+        check_renderers(repo, env, steps["renderers"]["run"], ci)
         pages = build / "pages"
         if event == "workflow_dispatch":
             for file in GAME:
@@ -83,16 +122,6 @@ def rehearse(site, root):
     assert manifest["channel"] == "stable" and manifest["commit"] == env["GITHUB_SHA"]
     assert manifest["version"] == version
 
-    cli = root / "gh"
-    cli.write_text("""#!/bin/bash
-case "$1 $2" in
-  "api repos/$GH_REPO/commits/$VERSION") git rev-parse "$VERSION^{commit}" ;;
-  "release view") test -e "$HOME/release" ;;
-  "release create") echo "$*" >> "$HOME/release" ;;
-  *) exit 2 ;;
-esac
-""")
-    cli.chmod(0o700)
     step(repo, "publish")
     step(repo, "publish")
     assert (root / "release").read_text().splitlines() == [

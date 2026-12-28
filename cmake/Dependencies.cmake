@@ -34,7 +34,7 @@ endif()
 
 # Only the player needs SDL. On Linux SDL does not even configure without the
 # headers of a window system, which the portable libraries do not ask for.
-if(NEU_BUILD_PLAYER)
+if(NEU_BUILD_PLAYER OR NEU_VULKAN_DESKTOP)
   # SDL 3.4.22, from its official repository. The window, the input and later
   # the sound. Its renderers and the devices the game does not read stay out.
   set(SDL_SHARED OFF CACHE BOOL "" FORCE)

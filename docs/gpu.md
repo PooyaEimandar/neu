@@ -1,6 +1,16 @@
 # The GPU layer
 
-[`src/neu/gpu/gpu.h`](../src/neu/gpu/gpu.h) is all that the renderer and the player know of a GPU: buffers, textures, pipelines, passes and dispatches. Behind it is Metal, in `src/neu/gpu/metal`, or [WebGPU](webgpu.md), in `src/neu/gpu/webgpu`. The build picks the backend, and a program has one. There is no table of functions and no test of which backend it is, so on Metal a call of a frame compiles to the message it stands for.
+[`src/neu/gpu/gpu.h`](../src/neu/gpu/gpu.h) defines the interface for buffers, textures, pipelines, passes and dispatches. Each executable selects a backend at build time. The shared renderer compiles against that backend's types and inline functions.
+
+| API | GPU implementation | Frontline renderer |
+| --- | --- | --- |
+| Metal | `neu::gpu_metal` | `neu::renderer_metal` |
+| [Vulkan](build.md#vulkan-on-linux) | `neu::gpu_vulkan` | `neu::renderer_vulkan` |
+| [WebGPU](webgpu.md) | `neu::gpu_webgpu` | `neu::renderer_webgpu` |
+
+`neu::` is the CMake namespace for target aliases. For example, `neu::gpu_vulkan` names the library `neu_gpu_vulkan`. C symbols use prefixes such as `neu_gpu_` for the common interface and `neu_vk_` for Vulkan helpers. The browser's `neu_gl` player uses WebGL2 directly.
+
+Vulkan links `Vulkan::Vulkan` and loads the SPIR-V compiled into `neu::vulkan_shaders`. One graphics and compute queue serves the renderer and, on the desktop, the presenter. The offline player needs no surface or swapchain.
 
 The comments in `gpu.h` are the contract. This page is the overview.
 

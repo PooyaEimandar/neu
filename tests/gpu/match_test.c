@@ -3,14 +3,18 @@
  * modes with models that nobody trained. The long ones need the trained models.
  * Dawn checks every call, and what it finds fails the next frame.
  */
+#if defined(__APPLE__) && defined(NEU_GPU_WEBGPU)
 #include <mach/mach.h>
 #include <malloc/malloc.h>
+#endif
 
 #include "models.h"
 #include "neu/base/half.h"
 #include "neu/base/le.h"
 #include "neu/base/text.h"
+#ifdef NEU_GPU_WEBGPU
 #include "neu/gpu/webgpu/device.h"
+#endif
 #include "neu/render/fighter.h"
 #include "neu/renderer/practice.h"
 #include "neu/world/arena/elimination/bots.h"
@@ -203,13 +207,19 @@ static void draw_tier(enum neu_tier tier)
 {
 	enum { SEED = 9, FRAMES = 130 };
 	struct neu_renderer r __cleanup(neu_renderer_destroy) = {};
+#ifdef NEU_GPU_WEBGPU
 	const struct neu_webgpu_groups *groups;
+#endif
 	struct neu_err err;
 	u32 mode;
+#ifdef NEU_GPU_WEBGPU
 	u64 made;
+#endif
 
 	load(&r, tier, false);
+#ifdef NEU_GPU_WEBGPU
 	groups = &r.gpu.session->groups;
+#endif
 	for (mode = 0; mode < 3; mode++) {
 		CHECK_OK(neu_renderer_use_volume(&r, mode == 1, &err), &err);
 		neu_renderer_use_networks(&r, mode != 2);
@@ -219,9 +229,13 @@ static void draw_tier(enum neu_tier tier)
 		check_light(&r);
 		check_picture(&r);
 		/* The same match once more binds nothing new. */
+#ifdef NEU_GPU_WEBGPU
 		made = groups->made;
+#endif
 		play(&r, SEED, FRAMES);
+#ifdef NEU_GPU_WEBGPU
 		CHECK_EQ(groups->made, made);
+#endif
 	}
 }
 
@@ -297,6 +311,7 @@ NEU_TEST(each_page_of_the_inspector_shows_and_times_its_stage)
 		check_page(&r, page, frame);
 }
 
+#if defined(__APPLE__) && defined(NEU_GPU_WEBGPU)
 /* The memory of this process, with what the GPU has for it. */
 static u64 footprint(void)
 {
@@ -411,3 +426,4 @@ NEU_TEST_IGNORED(renderers_come_and_go)
 	CHECK_LT(footprint(), before + ROOM);
 	CHECK_LT(heap(), heap_before + HEAP_ROOM);
 }
+#endif

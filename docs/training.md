@@ -10,6 +10,18 @@ The [trainer](../train.py) installs dependencies, generates examples and trains 
 
 Run the same command again to reuse completed models in `local/arena`. [Build Frontline](../README.md#run-frontline) after training. The [browser build](browser.md) can also use the bundled models.
 
+## Linux with NVIDIA CUDA
+
+Use x86-64 Linux, Python 3.11 or later with `venv`, the [Linux build tools](build.md#vulkan-on-linux) and an NVIDIA driver compatible with CUDA 13. We tested Python 3.13 and MLX 0.32.0 on an RTX PRO 4500. The launcher installs [MLX for CUDA](https://ml-explore.github.io/mlx/build/html/install.html) and the required CUDA headers in `build/arena-env`. Each trainer checks that a matrix multiplication runs on the GPU.
+
+```sh
+python3 train.py
+```
+
+A fresh checkout can train materials, spatial lighting, robot movement and bots. Spatial training recovers the original light samples from the bundled field. For a quick check use `python3 train.py --only material`.
+
+The reference tracer still runs on Metal. To train Neural Radiance and the map, temporal filtering, scene memory, shadows, gear lighting or upscaling, set `NEU_CAPTURES` to the directory containing the Metal captures. Keep the relative paths listed in [CAPTURES](../research/arena/train_frontline.py). For example, the temporal trainer reads `temporal-01/train.f16` and `temporal-01/validation.f16`. The default capture directory is `local/captures`, or `$NEU_LOCAL/captures` for a separate run. Missing captures are reported and skipped. Selecting a missing stage with `--only` stops with the list of inputs it needs.
+
 ## Models
 
 Each script includes its training instructions. Only the exported weights are needed to play.

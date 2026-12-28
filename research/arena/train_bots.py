@@ -8,7 +8,7 @@ float MLP in MLX, quantizes it to the integer network the game runs
     python3 research/arena/train_bots.py ppo --init local/arena/bots-01 --out local/arena/bots-02
     python3 research/arena/train_bots.py check local/arena/bots-01/policy.neub
 
-Training runs on the CPU, so it leaves the shared GPU alone.
+Linux uses the MLX GPU. On macOS this fit leaves the GPU free.
 """
 
 import argparse
@@ -201,7 +201,8 @@ def evaluate(path, matches, seed=EVAL_SEED):
 
 
 def imitate(args):
-    mx.set_default_device(mx.cpu)
+    if sys.platform != "linux":
+        mx.set_default_device(mx.cpu)
     work = Path(tempfile.mkdtemp(prefix="bots-imitate-", dir=args.scratch))
     data = work / "scripted.bin"
     print(tool("record", data, args.seed, args.matches, "--every", args.every), flush=True)
@@ -339,7 +340,8 @@ def head_to_head(policy, reference, matches, work):
 
 
 def ppo(args):
-    mx.set_default_device(mx.cpu)
+    if sys.platform != "linux":
+        mx.set_default_device(mx.cpu)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="bots-ppo-", dir=args.scratch))

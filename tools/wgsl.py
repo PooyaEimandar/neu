@@ -195,8 +195,16 @@ def translate(args):
             text.start()
     facts = {text.name: text.facts() for text in texts}
     stages = {name: fact["stage"] for entries in facts.values() for name, fact in entries.items()}
-    engine = read_engine(args.commands, SOURCES, stages, args.out / "modules", args.jobs)
-    sharing = Sharing(engine, read_notes(SLOTS), facts)
+    notes = read_notes(SLOTS)
+    sources = SOURCES
+    backend = "VULKAN" if args.vulkan else "WEBGPU" if args.linux_webgpu else None
+    if backend:
+        # Omit the AppKit presenter and Metal clock hold on these targets.
+        sources = [ROOT / "src/neu/renderer"]
+        del notes["display_rgb"]
+    engine = read_engine(args.commands, sources, stages, args.out / "modules", args.jobs,
+                         backend=backend)
+    sharing = Sharing(engine, notes, facts)
     for text in texts:
         text.translate(sharing.settings[text.name])
     made = {text.name: text.result() for text in texts}
@@ -208,8 +216,13 @@ def translate(args):
         metal = with_defines((args.texts / f"{name}.metal").read_text(), dict(args.define))
         rows.append((name, metal, [(t, args.out / name / f"{entry}.wgsl", text)
                                    for entry, (t, text) in entries.items()]))
+    if args.vulkan:
+        from metal_to_wgsl import spirv
+        code = spirv.write(rows, args.vulkan)
+    else:
+        code = table.write(rows, sorted(engine.pipelines, key=str))
     publish(args.out, {path: text for _, _, entries in rows for _, path, text in entries},
-            buffers(sharing, tables), table.write(rows, sorted(engine.pipelines, key=str)))
+            buffers(sharing, tables), code)
 
 
 def definition(text):
@@ -224,6 +237,9 @@ def main():
     parser.add_argument("text", nargs="+")
     parser.add_argument("--texts", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--vulkan", type=Path, metavar="SPIRV_COMPILER")
+    backend.add_argument("--linux-webgpu", action="store_true")
     parser.add_argument("--commands", type=Path, required=True)
     parser.add_argument("--define", type=definition, action="append", default=[],
                         metavar="NAME=VALUE",
