@@ -16,6 +16,11 @@ execute_process(
   COMMAND "${packager}" models.data --preload ${preloads} --js-output=models.js --quiet
   WORKING_DIRECTORY "${SITE}"
   COMMAND_ERROR_IS_FATAL ANY)
+# The loader contains byte offsets into the data file. Keep the pair in sync
+# across deployments while allowing code-only releases to reuse the download.
+file(SHA256 "${SITE}/models.js" loader_hash)
+file(SHA256 "${SITE}/models.data" data_hash)
+string(SHA256 MODEL_REVISION "${loader_hash}${data_hash}")
 foreach(file IN ITEMS neu.js neu.wasm neu_gl.js neu_gl.wasm)
   file(COPY_FILE "${BUILD}/bin/${file}" "${SITE}/${file}" ONLY_IF_DIFFERENT)
 endforeach()

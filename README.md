@@ -2,18 +2,39 @@
 
 Neu is a C23 rendering engine. Its first game, **Frontline**, is a 3v3 first-person shooter with destructible cover, dynamic lighting and five routes through an industrial arena. Play on macOS with Metal or WebGPU, or run the same game in a browser with WebAssembly and either WebGPU or WebGL2.
 
-[Dev Journey](https://pooya.ai/notes/neu) [Build and test](docs/build.md) · [Play and controls](docs/play.md) · [Browser setup](docs/browser.md) · [Train the models](docs/training.md)
+[Dev journey](https://pooya.ai/notes/neu) · [Build and test](docs/build.md) · [Play and controls](docs/play.md) · [Browser setup](docs/browser.md) · [Train the models](docs/training.md)
 
 ![Frontline gameplay in Neural Radiance as the player advances into Bay 02](docs/images/frontline.gif)
 
 ## Three render modes
 
-Press **0**, **1** or **2** during a round to switch modes. These 1920 × 1080 WebGPU captures show the same starting position with the menu overlay hidden. Compare the light around the 01 stencil, the warm doorway and the reflection on the floor.
+Press **1** for Neural Shading or **2** for Neural Radiance. **0** toggles between No Neural and the last neural mode. These 1920 × 1080 WebGPU captures show the same starting position with the menu overlay hidden. Compare the light around the 01 stencil, the warm doorway and the reflection on the floor.
 
 | 0 · No Neural | 1 · Neural Shading | 2 · Neural Radiance |
 | :--- | :--- | :--- |
 | [![No Neural at South Start, with the blue wall and 01 stencil](docs/images/webgpu-no-neural.webp)](docs/images/webgpu-no-neural.webp) | [![Neural Shading at South Start, facing the same doorway](docs/images/webgpu-shading.webp)](docs/images/webgpu-shading.webp) | [![Neural Radiance at South Start, with light spreading below the wall lamp](docs/images/webgpu-radiance.webp)](docs/images/webgpu-radiance.webp) |
-| The ray tracer uses fixed material responses and baked lighting on the gear. | A small network shades each ray hit as the frame is drawn. | The network decodes surface light. The renderer uses the contribution of each lamp group to relight the room and its reflections. |
+| The renderer uses fixed material responses and baked lighting on the gear. | A small network predicts how each material responds to light. | A network decodes light stored on surfaces. The renderer uses each lamp group's contribution to relight the room and its reflections. |
+
+## Neural networks in Frontline
+
+The render mode changes how the scene is drawn. Bot decisions and robot animation run in all three modes. The links below open the training code. MLP stands for multilayer perceptron.
+
+| Game system | Model or algorithm | What it does |
+| --- | --- | --- |
+| [Material shading](research/arena/train_light.py) | ReLU MLP | Predicts a material's colour from the light hitting it. Metal and WebGPU evaluate it per hit. WebGL2 builds a lookup table at startup. |
+| [Spatial lighting](research/arena/train_pyramid.py) | MLP exported as an interpolation table | Weights neighbouring samples to reconstruct the compressed light grid. |
+| [Neural Radiance](research/arena/train_transfer.py) | Autoencoder with a [k-means codebook](research/arena/train_codebook.py) | Encodes the arena's lighting as surface codes. The decoder combines a code with view angle, distance, shadow and muzzle flash to predict RGB. |
+| [Wall detail](research/arena/train_map.py) | Convolutional neural network (CNN) | Shades nearby walls using material scans and surface lighting. The shader combines the trained 3 × 3 filter into a single per-pixel calculation. |
+| [Temporal filtering and scene memory](research/arena/train_temporal.py) | Two MLPs with sigmoid outputs | One decides how much of the previous frame to keep. The other weighs a stored view when the player revisits a location. |
+| [Learned upscaling](research/arena/temporal_upscale.py) | One CNN per scale factor | On Metal and WebGPU, corrects colour and decides how much of the previous frame to reuse after adjusting for motion. |
+| [Weapon and robot lighting](research/arena/train_gear_light.py) | Per-part MLP with [learned vertex weights](research/arena/train_looks.py) | Adjusts diffuse light, highlights and lamp contributions as each part moves. No Neural uses only the baked weights. |
+| [Robot shadows](research/arena/train_caster.py) | Hypernetwork and per-texel MLP | In Neural Radiance, pose and light direction set the weights for a standing robot's floor shadow. Fallen robots cast shadows from their meshes. |
+| [Robot animation](research/arena/train_gait.py) | Recurrent network trained with differentiable kinematics | Corrects foot placement, balance and body motion during turns, starts and stops. |
+| [Bot decisions](research/arena/train_bots.py) | Quantised MLP trained by imitation and proximal policy optimisation (PPO) | The default bot policy runs on the CPU and uses integer arithmetic to choose movement, aim, fire and reload actions. |
+
+Frontline trains the Neural Radiance decoder and surface codes together for this arena. A new map needs its own lighting field. When cover breaks, the renderer [updates nearby light samples](docs/browser.md#bounced-light-after-destruction) without retraining.
+
+**Research only.** [Frame generation](research/arena/frame_generation.py) uses an MLP to blend two frames based on motion estimates. [Texture compression](research/arena/latent_textures.py) uses a shared MLP to reconstruct material scans from compressed features.
 
 ## Training
 

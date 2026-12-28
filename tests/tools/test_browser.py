@@ -6,6 +6,7 @@
 import argparse
 import contextlib
 import math
+import re
 import statistics
 import sys
 import threading
@@ -46,7 +47,9 @@ def check(page, url, query, expected, setup="", timeout=45):
             assert state[0] in allowed and state[1] is None, (query, state, page.value("document.body.innerText"))
             version = page.value("document.getElementById('version').textContent")
             renderer = "neu_gl" if state[0] == "webgl2" else "neu"
-            names = ["models.data", f"{renderer}.wasm?v={version}"]
+            loaders = [name for name, *_ in timings if name.partition('?')[0] == 'models.js']
+            assert len(loaders) == 1 and re.fullmatch(r'models\.js\?v=[a-f0-9]{64}', loaders[0]), timings
+            names = [loaders[0].replace('models.js', 'models.data'), f"{renderer}.wasm?v={version}"]
             assert files == names, (query, files)
             # Neither loader script should delay the selected Wasm download.
             scripts = [entry for entry in timings if entry[0].partition('?')[0] in ('neu.js', 'neu_gl.js')]
@@ -220,6 +223,12 @@ def fixture_damage(page, url):
     """Fire through the normal input path. Compare the world and final canvas."""
     setup = """
         const gl = WebGL2RenderingContext.prototype, draw = gl.drawArraysInstanced;
+        const feedback = gl.beginTransformFeedback;
+        window.rigLights = 0;
+        gl.beginTransformFeedback = function(mode) {
+            if (mode === this.POINTS) window.rigLights++;
+            feedback.call(this, mode);
+        };
         // Read the active light-loss volume beside the two central cases.
         const layer = gl.framebufferTextureLayer;
         gl.framebufferTextureLayer = function(target, attachment, texture, level, slice) {
@@ -243,6 +252,8 @@ def fixture_damage(page, url):
                 const p = this.getUniformLocation(program, 'p');
                 const pitch = this.getUniformLocation(program, 'p[3]');
                 const readout = this.getUniformLocation(program, 'readout');
+                const neural = this.getUniformLocation(program, 'neural');
+                window.neuralEnabled = () => this.getUniform(program, neural);
                 window.gameTick = () => this.getUniform(program, readout)[0];
                 // The LCD clock runs at 60 Hz and wraps once a minute.
                 window.ticksSince = start => (gameTick() - start + 3600) % 3600;
@@ -456,6 +467,16 @@ def fixture_damage(page, url):
     assert brightness(80) < .7 * cracked
     assert abs(brightness(80, raw=True) - raw_dark) < 1, "changing modes lost the LCD damage"
     assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
+    # No Neural uses only baked vertex weights, even after a lit frame.
+    assert page.value("rigLights > 0 && neuralEnabled()")
+    key(page, "Digit0")
+    wait(page, "!neuralEnabled()")
+    page.value("rigLights = 0")
+    wait_ticks(4)
+    assert page.value("rigLights") == 0, "gear lighting network ran in No Neural"
+    key(page, "Digit0")
+    wait(page, "neuralEnabled() && rigLights > 0")
 
     # The long coolant face has 18 mm fins between the central risers.
     # At this range a 40-pixel patch resolves several fins. Sampling only
@@ -813,7 +834,8 @@ def virtual_controller(page, url, backend):
     # An explicit preference survives navigation. Rendering overrides are independent.
     check(page, url, "?gpu=" + backend + "&fps=60&--tier&medium", backend, setup, timeout=150)
     wait(page, "!controller.enabled && !padSwitch.hidden && pad.hidden")
-    assert page.value("""Module.arguments.includes('medium') && !Module.arguments.includes('low') &&
+    assert page.value("""Module.arguments.includes('--neural-radiance') &&
+                         Module.arguments.includes('medium') && !Module.arguments.includes('low') &&
                          Module.arguments.slice(-2).join(' ') === '--fps 60'""")
     tap("#padSwitch")
     wait(page, "controller.enabled && padHands.querySelector('[aria-pressed=true]').dataset.hand === 'left'")

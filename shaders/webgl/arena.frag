@@ -79,8 +79,8 @@ mat4 weights(int k) {
     return mat4(w[k],w[k+1],w[k+2],w[k+3]);
 }
 
-// The same 8 -> 24 -> 24 -> 4 decoder and view controls as fieldRadiance
-// in volume.metal. Each matrix multiplies four inputs into four outputs.
+// The same 8 -> 24 -> 24 -> 3 decoder and view controls as fieldRadiance
+// in volume.metal. The exporter pads the RGB output to four lanes.
 vec3 decode(vec4 code, vec4 pose) {
     vec4 a[6];
     for (int i=0;i<6;i++) {

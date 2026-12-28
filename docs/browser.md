@@ -87,9 +87,9 @@ WebGL2 needs WebAssembly and a WebGL2 context. It runs directly from the browser
 
 ### Neural Radiance and destruction
 
-WebGL2 Neural Radiance uses the same trained surface codes and 8 → 24 → 24 → 4 decoder as WebGPU. The vertex shader selects the chart for each visible face, including overhead signs, service lines and gantries. The fragment shader filters the codes and evaluates the network using the view angle, distance, contact shadow and muzzle flash. With a transfer field, it also reads the shares of direct, surrounding and strip lighting. If the field or decoder cannot load, the game keeps Neural Shading and disables **2**.
+WebGL2 Neural Radiance uses the same trained surface codes and 8 → 24 → 24 → 3 decoder as WebGPU. The exporter pads the three RGB outputs to four lanes for the GPU. The vertex shader selects the chart for each visible face, including overhead signs, service lines and gantries. The fragment shader filters the codes and evaluates the network using the view angle, distance, contact shadow and muzzle flash. With a transfer field, it also reads the shares of direct, surrounding and strip lighting. If the field or decoder cannot load, the game keeps Neural Shading and disables **2**.
 
-The selected tier controls the arena resolution. WebGL2 draws the robots and weapon at 1920 × 1080. The shared CPU decoder expands the light and visibility grids once. WebGL2 evaluates the trained NEUH lighting network for each rigid part using transform feedback. The mesh shader combines the results with the learned NEUG vertex responses.
+The selected tier controls the arena resolution. WebGL2 draws the robots and weapon at 1920 × 1080. The shared CPU decoder expands the light and visibility grids once. In both neural modes, WebGL2 evaluates the NEUH lighting network for each rigid part using transform feedback. The mesh shader combines the results with the learned NEUG vertex responses. **No Neural** skips this network and uses the baked vertex responses alone.
 
 Both backends use the same team poses, shot records, impact library and debris events. A broken lamp dims its diffuser and local spill. The first LCD hit freezes the picture and cracks the glass. The second cuts the picture and releases fragments. Turbine hits damage the fixed guard and moving blades. Cases break into 48 pieces. All of these use simulation ticks, independent of the selected FPS.
 
@@ -148,13 +148,13 @@ Both renderers were tested in Chrome and macOS WebKit. WebGPU fragment shaders r
 | ASTC textures | The [lossless ones](assets.md), a half or a quarter as wide, because few desktop GPUs besides Apple's read ASTC. Surfaces are softer from close up |
 | Several threads load the models | One does |
 
-Combine the GPU selection with [launch options](play.md) using `&`, as in `http://localhost:8000/?gpu=webgl2&--tier&low`. The page consumes `gpu` and `fps` and forwards the remaining arguments in order. Both renderers start in Neural Radiance with no player flags. The FPS option applies to both renderers and survives an automatic fallback. The FPS menu selection lasts until the page reloads.
+Combine the GPU selection with [launch options](play.md) using `&`, as in `http://localhost:8000/?gpu=webgl2&--tier&low`. The page consumes `gpu` and `fps` and forwards the remaining arguments in order. Both renderers default to Neural Radiance unless you select a different mode with `--neural-shading` or `--no-neural`. Changing the quality tier keeps that choice. The FPS option applies to both renderers and survives an automatic fallback. The FPS menu selection lasts until the page reloads.
 
 A hidden page rests, for browsers do not wake those. The match stops where it was.
 
 ## How it is built
 
-Two builds read `apps/app_browser/CMakeLists.txt`. The one for macOS has the target. It writes the shaders and runs the second build in `build/release/browser` with `EMSCRIPTEN` set. After compilation, `pack_field` packs the newest valid field and Emscripten bundles the selected models. The WebGPU pair is `neu.js` and `neu.wasm`. WebGL2 uses `neu_gl.js` and `neu_gl.wasm`. Both load the same `models.js` and `models.data` package.
+Two builds read `apps/app_browser/CMakeLists.txt`. The one for macOS has the target. It writes the shaders and runs the second build in `build/release/browser` with `EMSCRIPTEN` set. After compilation, `pack_field` packs the newest valid field and Emscripten bundles the selected models. The WebGPU pair is `neu.js` and `neu.wasm`. WebGL2 uses `neu_gl.js` and `neu_gl.wasm`. Both load the same `models.js` and `models.data` package. The two URLs share a hash of both files so the browser refreshes the loader and data together when either changes.
 
 | File in `apps/app_browser` | Contents |
 | --- | --- |

@@ -310,7 +310,7 @@ def main():
         w = opt.apply_gradients(g, w)
         w["vertex"] = mx.minimum(w["vertex"], top)
         mx.eval(w, opt.state, value)
-        if i % (a.steps // 6) == 0 or i == a.steps:
+        if i % max(1, a.steps // 6) == 0 or i == a.steps:
             s = score(w, valid)
             log.append({"step": i, "loss": float(value), "held_out": s})
             print(i, f"loss {float(value):.5f}", json.dumps(s), flush=True)
