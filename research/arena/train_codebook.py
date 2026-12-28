@@ -53,7 +53,6 @@ from train_transfer import (BLOCK, NONE, VIEWS, Field, capture, decoder_bytes, i
                             stand_ins, view)
 
 ARENA = neu.ARENA
-SOURCE = b"NEUVOL05"
 MAGIC = b"NEUVOL06"
 WEIGHTS = 1832
 CANDIDATES = 16
@@ -64,21 +63,17 @@ VIEW_WEIGHTS = np.array([1., 1., .5, .5], "f4")
 CHANGE_POSES = [[0., 0., 0., 0.], [.8, .6, 0., 0.], [0., 0., 1., 0.]]
 
 
-def read_source(root, count):
+def read_source(root, count, signature):
     """The decoder, the codes and the transfer table and layer of NEUVOL05."""
-    path = neu.model(root / "world.neuv")
-    file = path.read_bytes()
-    signature, digest = struct.unpack("<II", file[8:16])
-    if not neu.tagged(file, SOURCE) or digest != zlib.crc32(file[16:]):
-        raise ValueError(f"{path} is not an intact NEUVOL05 field")
+    body = neu.read_transfer_field(root, signature)
     table, items = sheet_table(root)
     words = len(table) + sum(size // 4 * -(-w // BLOCK) * -(-h // BLOCK) for _, w, h, size in items)
-    at = 16 + WEIGHTS + count * 4
-    layer = np.frombuffer(file, "<u4", words, at)
+    at = WEIGHTS + count * 4
+    layer = np.frombuffer(body, "<u4", words, at)
     if not np.array_equal(layer[:len(table)], table):
         raise ValueError("The field's transfer table does not match its layout")
-    codes = np.frombuffer(file, "u1", count * 4, 16 + WEIGHTS).reshape(count, 4)
-    return signature, file[16:16 + WEIGHTS], codes, layer.copy(), len(table)
+    codes = np.frombuffer(body, "u1", count * 4, WEIGHTS).reshape(count, 4)
+    return body[:WEIGHTS], codes, layer.copy(), len(table)
 
 
 def load_decoder(weights):
@@ -345,7 +340,7 @@ def main():
         raise SystemExit("Write the codebook field to its own folder")
     data, signature, starts, sizes, valid = capture(root)
     count = len(data)
-    signature, weights, codes, layer, sheets = read_source(root, count)
+    weights, codes, layer, sheets = read_source(root, count, signature)
     source = load_decoder(weights)
     learn, validation, test = splits(valid)
     seen = in_sight(data)
@@ -359,13 +354,15 @@ def main():
     points = distinct.view("u1").reshape(-1, 4)
     print(f"{count} codes, {len(points)} distinct", flush=True)
     book = kmeans(points, weight.astype("f8"), args.entries, args.iterations, args.seed)
-    closest, _ = nearest(points, book)
-    index = closest[inverse].astype("<u2")
+    choices = min(CANDIDATES, len(book))
+    candidates, _ = nearest(points, book, choices)
+    # nearest returns a vector for a single choice. Assignment always needs rows.
+    candidates = candidates.reshape(len(points), choices)
+    index = candidates[inverse, 0].astype("<u2")
     stats = {"entries": args.entries, "kmeans_iterations": args.iterations, "seed": args.seed,
-             "distinct_codes": int(len(points)), "candidates": CANDIDATES}
+             "distinct_codes": int(len(points)), "candidates": choices}
     exact = lambda r: codes[r]
     stats["nearest"] = {"change": change(source, exact, source, lambda r: book[index[r]], count)}
-    candidates, _ = nearest(points, book, CANDIDATES)
     # Fine-tuning trains its own copy; the source decoder stays as it is.
     dec = load_decoder(weights)
     best = None

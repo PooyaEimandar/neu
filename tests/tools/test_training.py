@@ -1,8 +1,10 @@
 """Exercise the default training plan and model installation without a GPU."""
 
+import struct
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,6 +53,22 @@ class Training(unittest.TestCase):
         with patch.object(pipeline.Training, "material", fail), self.assertRaises(SystemExit):
             pipeline.run(job, sys.executable)
         self.assertEqual(pipeline.pending()[0], job)
+
+    def test_transfer_field_must_match_capture(self):
+        self.arena.mkdir()
+        path = self.arena / "world.neuv"
+        body = b"lighting"
+        header = b"NEUVOL05" + struct.pack("<II", 123, zlib.crc32(body))
+        path.write_bytes(header + body)
+        self.assertEqual(neu.read_transfer_field(self.arena, 123), body)
+        # The checksum covers the payload only. A different map can have
+        # the same number of samples and an intact field.
+        with self.assertRaisesRegex(ValueError, "map layout"):
+            neu.read_transfer_field(self.arena, 124)
+        for broken in (header[:12], header + body[:-1]):
+            path.write_bytes(broken)
+            with self.assertRaises(ValueError):
+                neu.read_transfer_field(self.arena, 123)
 
     def test_install_and_repeat(self):
         for job in pipeline.pending():

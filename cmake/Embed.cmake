@@ -46,7 +46,9 @@ function(neu_embed_models target)
   else()
     set(arena "${PROJECT_SOURCE_DIR}/local/arena")
   endif()
-  file(REAL_PATH "${arena}/embedded" models)
+  # Resolve the training symlink, but keep watching the path on a clean build
+  # where the optional directory does not exist yet.
+  get_filename_component(models "${arena}/embedded" REALPATH)
   file(GLOB trained CONFIGURE_DEPENDS "${models}/*.neu?")
   foreach(file IN LISTS ARGN)
     get_filename_component(name "${file}" NAME)

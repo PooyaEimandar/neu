@@ -55,6 +55,21 @@ def tagged(data, tag):
     return data.startswith((tag, FORMER_TAGS.get(tag, tag)))
 
 
+def read_transfer_field(root, signature):
+    """Read the NEUVOL05 payload for a capture, without copying the lighting grid."""
+    path = model(root / "world.neuv")
+    field = path.read_bytes()
+    if len(field) < 16 or not tagged(field, b"NEUVOL05"):
+        raise ValueError(f"{path} is not a NEUVOL05 field")
+    layout, digest = struct.unpack_from("<II", field, 8)
+    if layout != signature:
+        raise ValueError(f"{path} does not match the captured map layout")
+    body = memoryview(field)[16:]
+    if digest != zlib.crc32(body):
+        raise ValueError(f"{path} is not an intact NEUVOL05 field")
+    return body
+
+
 def call(command, **kwargs):
     """Run a command; stop with its exit code if it fails."""
     result = subprocess.run([str(c) for c in command], **kwargs)

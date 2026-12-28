@@ -385,7 +385,10 @@ def main():
          "last": rng.normal(0, 0.01, (HIDDEN, OUTPUTS)), "last_bias": np.zeros(OUTPUTS)}
     w = {k: mx.array(v.astype(np.float32)) for k, v in w.items()}
     opt = optim.Adam(learning_rate=optim.cosine_decay(3e-3, a.steps, 1e-4))
-    grad = mx.compile(mx.value_and_grad(lambda w, m, y, i: loss_of(w, m, y, i, a)))
+    grad = mx.value_and_grad(lambda w, m, y, i: loss_of(w, m, y, i, a))
+    # A one-step check never reuses the compiled CPU kernels.
+    if a.steps > 1:
+        grad = mx.compile(grad)
     pool = play(rng, 3000, a.ticks)
     begin = time.time()
     for i in range(1, a.steps + 1):
@@ -394,7 +397,7 @@ def main():
         g, _ = optim.clip_grad_norm(g, 1.0)
         w = opt.apply_gradients(g, w)
         mx.eval(w, opt.state, value)
-        if i in (10, 100) or i % (a.steps // 10) == 0:
+        if i in (10, 100) or i % max(1, a.steps // 10) == 0:
             s = score(w, *held)
             results["log"].append({"step": i, "loss": float(value), **s})
             print(i, f"loss {float(value):.4f}", json.dumps(s), f"{time.time() - begin:.0f} s", flush=True)

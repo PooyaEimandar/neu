@@ -256,7 +256,7 @@ def train(data, sight, starts, sizes, valid, seed, code, quantize, steps, earlie
             opt.learning_rate = opt.learning_rate * .25
         loss = step()
         mx.eval(state)
-        if i % (steps // 5) == 0:
+        if i % max(1, steps // 5) == 0:
             print(i, loss.item(), flush=True)
     stats = {"seed": seed, "code_bytes": code, "quantized": quantize, "steps": steps,
              "training_rows": len(training), "train_seconds": round(time.time() - start, 1)}
@@ -403,11 +403,8 @@ def refresh_floor(root, data, source, signature):
     net = Field()
     net.load_weights(str(root / "volume.safetensors"))
     weights = decoder_bytes(net)
-    original = neu.model(root / "world.neuv").read_bytes()
-    layout, digest = struct.unpack("<II", original[8:16])
-    body = original[16:]
-    if (not neu.tagged(original, MAGIC) or layout != signature or digest != zlib.crc32(body)
-            or body[:len(weights)] != weights):
+    body = neu.read_transfer_field(root, signature)
+    if body[:len(weights)] != weights:
         raise ValueError("Checkpoint, field and capture must match for a floor refresh")
     codes = np.frombuffer(body, "u1", count=count * 4, offset=len(weights)).reshape(-1, 4).copy()
     sheets = np.frombuffer((root / "grid.bin").read_bytes(), "<f4", offset=offset).reshape(-1, 12)

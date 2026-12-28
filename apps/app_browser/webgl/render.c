@@ -722,7 +722,7 @@ static void attribute(GLuint id, GLint lanes, GLsizei stride, uintptr_t offset)
 }
 
 static struct {
-	GLuint program, buffer;
+	GLuint program, buffer, baked;
 	GLint pose, weapon, bones, banks, centres;
 } lighting;
 
@@ -951,6 +951,8 @@ static void shadows(const struct neu_arena *game)
 static int lighting_open(const struct neu_gear_light *model,
 			 struct neu_err *err)
 {
+	static const float no_adjustment[NEU_GEAR_LIGHT_PARTS *
+					 NEU_GEAR_LIGHT_OUTPUTS] = {};
 	int ret = light_grid(err);
 	GLuint id;
 	if (ret)
@@ -972,9 +974,15 @@ static int lighting_open(const struct neu_gear_light *model,
 	glUniform1i(glGetUniformLocation(id, "net"), NET_UNIT);
 	glGenBuffers(1, &lighting.buffer);
 	glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, lighting.buffer);
-	glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, NEU_GEAR_LIGHT_RIG_BYTES * 2,
-		     NULL, GL_STREAM_COPY);
+	glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof(no_adjustment), NULL,
+		     GL_STREAM_COPY);
 	glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+	/* Zero corrections leave the baked vertex response intact in No Neural. */
+	glGenBuffers(1, &lighting.baked);
+	glBindBuffer(GL_UNIFORM_BUFFER, lighting.baked);
+	glBufferData(GL_UNIFORM_BUFFER, sizeof(no_adjustment), no_adjustment,
+		     GL_STATIC_DRAW);
+	glBindBuffer(GL_UNIFORM_BUFFER, 0);
 	return 0;
 }
 
@@ -999,6 +1007,13 @@ static void light_rig(const struct rig *rig, const float *pose,
 	glDisable(GL_RASTERIZER_DISCARD);
 	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
 	glBindBufferBase(GL_UNIFORM_BUFFER, 1, lighting.buffer);
+}
+
+static void prepare_rig(const struct rig *rig, const float *pose,
+			const float *bones, bool neural)
+{
+	if (neural)
+		light_rig(rig, pose, bones);
 	glUseProgram(scene.gear);
 	glUniform4fv(scene.pose, 15, pose);
 	if (bones)
@@ -1852,6 +1867,7 @@ void gl_arena_draw(const struct player_session *s)
 	const struct neu_round *round = &s->team.squad.round;
 	const u32 camera = s->has_team ? s->team.camera : 0;
 	const float exposure = s->playing ? 1.0F : 0.58F;
+	const bool neural = s->mode != PLAYER_PLAIN;
 	float feet[NEU_FIGHTERS][2];
 	const float *view = scene.team.params;
 	s32 args[NEU_WORLD_ARGS];
@@ -1895,18 +1911,22 @@ void gl_arena_draw(const struct player_session *s)
 			args + NEU_ARG_GLASS);
 	glUniform4fv(scene.rotors, 4, rotors[0]);
 	glUniform2fv(scene.shadows, NEU_FIGHTERS, feet[0]);
-	glUniform1i(scene.neural, s->mode != PLAYER_PLAIN);
+	glUniform1i(scene.neural, neural);
 	if (scene.radiance >= 0)
 		glUniform1i(scene.radiance, s->mode == PLAYER_RADIANCE);
 	glUniform1i(scene.room_layer, (GLint)s->layer);
 	const bool hdr = film.msaa && !s->layer;
 	draw_world(s, hdr ? 1.F : exposure);
 
+	if (neural) {
+		glUseProgram(lighting.program);
+		glUniform4uiv(lighting.banks, 1,
+			      game->damage.lamps + NEU_WALL_WORDS);
+	} else {
+		glBindBufferBase(GL_UNIFORM_BUFFER, 1, lighting.baked);
+	}
 	glUseProgram(scene.gear);
 	glUniform4uiv(scene.gear_banks, 1, game->damage.lamps + NEU_WALL_WORDS);
-	glUseProgram(lighting.program);
-	glUniform4uiv(lighting.banks, 1, game->damage.lamps + NEU_WALL_WORDS);
-	glUseProgram(scene.gear);
 	glUniform1i(scene.linear_output, hdr);
 	glUniform1i(scene.traced, radiance);
 	glUniform1f(scene.gear_menu, hdr ? 1.F : exposure);
@@ -1918,10 +1938,11 @@ void gl_arena_draw(const struct player_session *s)
 		if (!views[NEU_VIEW_CAMERA] && !views[NEU_VIEW_MIRROR])
 			continue;
 		glUniform4fv(scene.rig_light, 3, depth.lights[i + 1].center);
-		light_rig(&scene.kiln, actor->pose,
-			  neu_actor_fallen(actor) ?
-				  actor->bones.parts[0].rows[0] :
-				  NULL);
+		prepare_rig(&scene.kiln, actor->pose,
+			    neu_actor_fallen(actor) ?
+				    actor->bones.parts[0].rows[0] :
+				    NULL,
+			    neural);
 		if (neu_actor_fallen(actor)) {
 			u32 codes[NEU_MARKS_SCARS];
 			neu_marks_scar_codes(codes, actor);
@@ -1946,7 +1967,7 @@ void gl_arena_draw(const struct player_session *s)
 	}
 	if (weapon) {
 		glClear(GL_DEPTH_BUFFER_BIT);
-		light_rig(&scene.kite, view, NULL);
+		prepare_rig(&scene.kite, view, NULL, neural);
 		glUniform4fv(scene.rig_light, 3, depth.lights[0].center);
 		glUniform1i(scene.weapon, 1);
 		draw_rig(&scene.kite);

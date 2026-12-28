@@ -202,8 +202,10 @@ def main():
         both = mx.square(total(v, b["light"]) - b["truth"][..., 5])
         return mx.sum((each + both) * b["valid"]) / mx.sum(b["valid"])
 
-    opt = optim.Adam(optim.join_schedules(
-        [optim.linear_schedule(a.rate / 50, a.rate, 400), optim.cosine_decay(a.rate, a.steps - 400, a.rate / 100)], [400]))
+    rate = optim.linear_schedule(a.rate / 50, a.rate, 400)
+    if a.steps > 400:
+        rate = optim.join_schedules([rate, optim.cosine_decay(a.rate, a.steps - 400, a.rate / 100)], [400])
+    opt = optim.Adam(rate)
     grad = mx.value_and_grad(loss)
 
     @mx.compile
@@ -219,7 +221,7 @@ def main():
         g, _ = optim.clip_grad_norm(g, 0.1)
         w = opt.apply_gradients(g, w)
         mx.eval(w, opt.state, value)
-        if i % (a.steps // 6) == 0 or i == a.steps:
+        if i % max(1, a.steps // 6) == 0 or i == a.steps:
             log.append({"step": i, "loss": float(value), "held_out": score(dict(w, **fixed), held, f)})
             print(json.dumps(log[-1]), flush=True)
     os.makedirs(a.out)
