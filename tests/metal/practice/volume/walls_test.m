@@ -831,26 +831,28 @@ NEU_TEST_IGNORED(wall_survey)
 /* A lamp that is passed: its place, and where from and how far below. */
 struct lamp {
 	const char *name;
-	s32 center;
+	s32 x;
 	s32 z;
 	s32 distance;
 	s32 height;
+	bool west;
 };
 
 /* Look at the luminous centre, 32 mm forward of the backing. */
 static void face_lamp(struct neu_round *round, const struct lamp *lamp,
 		      s32 frame)
 {
-	const s32 dx = (40 - frame) * 44;
-	const s32 dz = lamp->distance - 32;
+	const s32 across = (40 - frame) * 44;
+	const s32 dx = lamp->west ? 32 - lamp->distance : across;
+	const s32 dz = lamp->west ? across : lamp->distance - 32;
 	const double range = hypot((double)dx, (double)dz);
 	const s32 yaw = sat_s32(
 		round(degrees_double(atan2((double)dx, (double)dz)) * 1000.0));
 
 	round->tick = (u64)frame;
 	round->players[0].pose = (struct neu_pose){
-		.x = lamp->center - dx,
-		.z = lamp->z - lamp->distance,
+		.x = lamp->x + (lamp->west ? lamp->distance : -across),
+		.z = lamp->z - (lamp->west ? across : lamp->distance),
 		.yaw = rem_euclid_s32(yaw, NEU_REVOLUTION),
 	};
 	round->players[0].pitch = sat_s32(round(
@@ -878,8 +880,10 @@ NEU_TEST_IGNORED(wall_lamp_motion)
 {
 	/* Requires Apple GPU and the local Frontline neural field */
 	static const struct lamp lamps[] = {
-		{ "spawn", 0, -16400, 2460, 1330 },
-		{ "switchgear", -10100, 14150, 1490, 950 },
+		{ "spawn", 0, -16400, 2460, 1330, false },
+		{ "switchgear", -10100, 14150, 1490, 950, false },
+		/* Flat locker wall in South Hall, within the live detail pass. */
+		{ "south-locker", -18000, -11388, 2460, 1140, true },
 	};
 	struct neu_renderer renderer __cleanup(neu_renderer_destroy) = {};
 	struct neu_team_view view;
