@@ -9,12 +9,10 @@
 #endif
 
 #include "models.h"
+#include "shaders.h"
 #include "neu/base/half.h"
 #include "neu/base/le.h"
 #include "neu/base/text.h"
-#ifdef NEU_GPU_WEBGPU
-#include "neu/gpu/webgpu/device.h"
-#endif
 #include "neu/render/fighter.h"
 #include "neu/renderer/practice.h"
 #include "neu/world/arena/elimination/bots.h"
@@ -286,7 +284,10 @@ static void check_page(struct neu_renderer *r, size_t page, const u32 *frame)
 	CHECK(neu_renderer_preview(&preview, r));
 	CHECK_EQ(preview.index, page);
 	CHECK_EQ(preview.count, NEU_PRACTICE_MEMORY_LAYERS);
-	CHECK_GT(preview.timing.gpu_ms, 0.0);
+	if (has_gpu_times(&r->gpu))
+		CHECK_GT(preview.timing.gpu_ms, 0.0);
+	else
+		CHECK_EQ(preview.timing.gpu_ms, 0.0);
 	CHECK_EQ(preview.rgb, neu_gpu_buffer(&r->gpu, r->inspector.rgb));
 	shown = read_pixels(r, r->rgb, PIXELS);
 	CHECK_MEMEQ(shown, frame, (size_t)PIXELS * NEU_PIXEL_BYTES);

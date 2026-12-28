@@ -116,6 +116,19 @@ static int open_adapter(struct dawn *dawn, enum dawn_kind kind,
 	return ret ?: dawn_errors(dawn, "opening the GPU", err);
 }
 
+static size_t pick_features(WGPUFeatureName out[4], WGPUAdapter adapter)
+{
+	size_t nr = 0;
+
+	out[nr++] = WGPUFeatureName_ShaderF16;
+	out[nr++] = WGPUFeatureName_TextureCompressionASTC;
+	/* 1024 texels are no whole number of 6 x 6 blocks. */
+	out[nr++] = WGPUFeatureName_TextureCompressionUnaligned;
+	if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery))
+		out[nr++] = WGPUFeatureName_TimestampQuery;
+	return nr;
+}
+
 static int open_device(struct dawn *dawn, enum dawn_kind kind,
 		       struct neu_err *err)
 {
@@ -123,13 +136,7 @@ static int open_device(struct dawn *dawn, enum dawn_kind kind,
 					  "disable_robustness" };
 	/* Rounded times are of no use here. */
 	static const char *const off[] = { "timestamp_quantization" };
-	static const WGPUFeatureName features[] = {
-		WGPUFeatureName_ShaderF16,
-		WGPUFeatureName_TextureCompressionASTC,
-		/* 1024 texels are no whole number of 6 x 6 blocks. */
-		WGPUFeatureName_TextureCompressionUnaligned,
-		WGPUFeatureName_TimestampQuery,
-	};
+	WGPUFeatureName features[4];
 	const WGPUDawnTogglesDescriptor toggles = {
 		.chain.sType = WGPUSType_DawnTogglesDescriptor,
 		.enabledToggleCount = kind == DAWN_FAST ? ARRAY_SIZE(on) : 0,
@@ -139,7 +146,7 @@ static int open_device(struct dawn *dawn, enum dawn_kind kind,
 	};
 	const WGPUDeviceDescriptor desc = {
 		.nextInChain = (WGPUChainedStruct *)&toggles,
-		.requiredFeatureCount = ARRAY_SIZE(features),
+		.requiredFeatureCount = pick_features(features, dawn->adapter),
 		.requiredFeatures = features,
 		.uncapturedErrorCallbackInfo = { .callback = on_error,
 						 .userdata1 = dawn },
@@ -190,7 +197,9 @@ int dawn_open(struct dawn *dawn, enum dawn_kind kind, struct neu_err *err)
 	ret = open_adapter(dawn, kind, err);
 	if (!ret)
 		ret = open_device(dawn, kind, err);
-	if (!ret && kind != DAWN_NULL) {
+	if (!ret && kind != DAWN_NULL &&
+	    wgpuDeviceHasFeature(dawn->device,
+				 WGPUFeatureName_TimestampQuery)) {
 		open_ticks(dawn);
 		ret = dawn_errors(dawn, "opening the clock", err);
 	}

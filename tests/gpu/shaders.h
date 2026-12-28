@@ -7,6 +7,9 @@
 
 #include "neu/base/embed.h"
 #include "neu/gpu/gpu.h"
+#ifdef NEU_GPU_WEBGPU
+#include "neu/gpu/webgpu/device.h"
+#endif
 
 NEU_EMBEDDED(blocks_metal)
 NEU_EMBEDDED(drawing_metal)
@@ -15,6 +18,16 @@ NEU_EMBEDDED(numbers_metal)
 NEU_EMBEDDED(runs_metal)
 NEU_EMBEDDED(shapes_metal)
 NEU_EMBEDDED(texels_metal)
+
+static inline bool has_gpu_times(const struct neu_gpu *gpu)
+{
+#ifdef NEU_GPU_WEBGPU
+	return gpu->session->device->has_times;
+#else
+	(void)gpu;
+	return true;
+#endif
+}
 
 static inline size_t levels_of(neu_texture_t texture)
 {

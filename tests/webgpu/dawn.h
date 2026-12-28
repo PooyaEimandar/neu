@@ -31,7 +31,7 @@ struct dawn {
 	WGPUAdapter adapter;
 	WGPUDevice device;
 	WGPUQueue queue;
-	/* The two times of a pass, for dawn_time(). None on the Null device. */
+	/* Only on real devices that support timestamp queries. */
 	WGPUQuerySet ticks;
 	WGPUBuffer resolved;
 	WGPUBuffer times;
