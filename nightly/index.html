@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Neu - Frontline</title>
 <link rel="icon" href="icon.svg">
 <style>
@@ -46,17 +47,252 @@
     #splash h1 { animation: none; }
     #splash h1::after { display: none; }
   }
+/* The image fills the screen. Keep controls and status panels clear of cutouts. */
+#stage {
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --left: max(14px, var(--safe-left));
+  --right: max(14px, var(--safe-right));
+  --top: max(12px, var(--safe-top));
+  --bottom: max(16px, var(--safe-bottom));
+  overflow: hidden;
+  --mint: #78ffcf;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+body[data-status] :is(#pad, #padOptions), .virtual :is(#playHint, #menuDetail, #menuDetail ~ div) {
+  display: none;
+}
+#padOptions {
+  position: absolute;
+  right: var(--right);
+  top: var(--top);
+  background: #09171cea;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px #bed6d93d;
+}
+#padOptions button, #pad button {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  color: #fff;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+#padSwitch svg, #pad svg {
+  display: block;
+  width: 52%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+#padSwitch:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 12px;
+  font: 600 14px system-ui, sans-serif;
+  padding: 0 13px;
+}
+#padSwitch svg { width: 23px; }
+#padSwitch span {
+  display: block;
+  margin-left: auto;
+  width: 36px;
+  height: 22px;
+  border-radius: 12px;
+  background: #516168;
+}
+#padSwitch span::before {
+  content: "";
+  display: block;
+  margin: 3px;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+}
+#padSwitch[aria-checked=true] span { background: var(--mint); }
+#padSwitch[aria-checked=true] span::before { transform: translateX(14px); background: #09171c; }
+#padSwitch[aria-checked=true] svg { color: var(--mint); }
+#padHands { display: none; }
+#padSwitch:not([hidden])[aria-checked=true] + #padHands {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 0 6px 6px;
+}
+#padHands button {
+  min-height: 44px;
+  padding: 0 9px;
+  font: 600 13px system-ui, sans-serif;
+  white-space: nowrap;
+  background: #ffffff16;
+  border-radius: 8px;
+}
+#padHands button[aria-pressed=true] { background: var(--mint); color: #09171c; }
+#padOptions button:focus-visible { outline: 2px solid var(--mint); }
+#pad {
+  --edge: var(--right);
+  --key: clamp(46px, min(7vw, 13vh), 66px);
+  --base: calc(var(--bottom) + 1.5vh);
+  --step: calc(var(--key) + 10px);
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  color: #fff;
+}
+/* Place every action at the aiming hand's edge without flipping the icons. */
+#pad[data-hand=left] { direction: rtl; --edge: var(--left); }
+#pad button {
+  position: absolute;
+  inset-inline-end: calc(var(--edge) + 2vw);
+  display: grid;
+  place-items: center;
+  width: var(--key);
+  height: var(--key);
+  background: #09171c94;
+  border: 1px solid #edfff994;
+  border-radius: 50%;
+  box-shadow: 0 2px 7px #0003;
+  touch-action: none;
+}
+#pad button.down, #pad button[aria-pressed=true] {
+  color: #082426;
+  background: #78ffcfde;
+  border-color: var(--mint);
+}
+#pad [data-pad=crouch] {
+  inset-inline-end: calc(var(--edge) + 2vw + 1.54 * var(--step));
+  bottom: var(--base);
+}
+#pad [data-pad=fire] {
+  width: calc(1.52 * var(--key));
+  height: calc(1.52 * var(--key));
+  bottom: calc(var(--base) + .1 * var(--key));
+  border: 2px solid #baffea;
+  background: #103933a8;
+}
+#pad [data-pad=zoom] {
+  bottom: calc(var(--base) + 1.6 * var(--step));
+}
+#pad [data-pad=reload] {
+  inset-inline-end: calc(var(--edge) + 2vw + 1.4 * var(--step));
+  bottom: calc(var(--base) + 1.04 * var(--step));
+}
+#pad [data-pad=gate] {
+  inset-inline-end: calc(var(--edge) + 2vw + 1.14 * var(--step));
+  bottom: calc(var(--base) + 2.08 * var(--step));
+}
+#pad [data-pad=pause] {
+  width: 44px;
+  height: 44px;
+  inset-inline-end: var(--edge);
+  top: calc(max(var(--safe-top), var(--safe-bottom)) + min(16vh, 75px));
+  background: #09171c85;
+}
+@media (orientation: portrait) {
+  #pad { --key: clamp(46px, 12vw, 62px); --base: calc(var(--bottom) + 5vh); }
+  #pad [data-pad=pause] { top: calc(max(var(--safe-top), var(--safe-bottom)) + min(12vw, 75px)); }
+}
+@media (max-width: 730px), (max-height: 345px) {
+  #padSwitch:not([hidden]) { font-size: 12px; gap: 7px; padding: 0 10px; }
+  #padSwitch svg { display: none; }
+  #padHands button { font-size: 12px; padding: 0 6px; }
+}
+
+/* On a phone the native menu's scale would make the buttons too small.
+   Keep its actual labels and selection state, and fit the panels separately. */
+@media (orientation: portrait), (max-height: 490px), (max-width: 760px) {
+  .virtual:not(.playing) #overlay, .virtual:not(.playing) #panels {
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    transform: none !important;
+  }
+  .virtual #brand { left: var(--left) !important; top: var(--top); }
+  .virtual #settings {
+    top: calc(var(--top) + 54px);
+    left: var(--left) !important;
+    transform-origin: top left;
+    transform: scale(min(1, (100vw - var(--left) - var(--right)) / 420px));
+  }
+  .virtual #menu {
+    left: var(--left) !important;
+    bottom: calc(var(--bottom) - 61px) !important;
+    pointer-events: none;
+  }
+}
+@media (orientation: landscape) and (max-height: 440px) {
+  .virtual #menu {
+    left: auto !important;
+    right: var(--right);
+    width: 222px !important;
+  }
+  .virtual #menu > .text { transform: scale(.68); }
+}
+@media (orientation: landscape) and (max-width: 730px) {
+  .virtual #settings { transform: scale(min(.84, (100vw - var(--left) - var(--right) - 210px) / 420px)); }
+}
+@media (orientation: landscape) and (max-width: 730px) and (max-height: 440px) {
+  .virtual #menu > .text { display: none; }
+}
+@media (orientation: portrait) and (max-width: 730px) {
+  .virtual #padOptions { top: calc(var(--top) + 44px); left: var(--left); }
+  .virtual #settings { top: calc(var(--top) + 148px); }
+  .virtual #menu > .text { transform: scale(.82); }
+}
+
 </style>
 </head>
 <body oncontextmenu="return false">
 <div id="stage">
   <canvas id="frame"></canvas>
   <div id="overlay" hidden></div>
+  <div id="padOptions">
+    <button id="padSwitch" type="button" role="switch" aria-checked="false" aria-controls="padHands" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8q4 0 5 6l1 5q0 5-6-1H8q-6 6-6 1l1-5q1-6 5-6Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2-2h.1"/></svg>
+      Virtual controller <span></span>
+    </button>
+    <div id="padHands" role="group" aria-label="Controller layout">
+      <button type="button" data-hand="left" aria-pressed="false">Left-handed</button>
+      <button type="button" data-hand="right" aria-pressed="true">Right-handed</button>
+    </div>
+  </div>
+  <div id="pad" role="group" hidden>
+    <button data-pad="crouch" aria-label="Crouch" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><circle cx="15" cy="4" r="2"/><path d="m8 13 4-6 3 4 5 1M8 13l7 2-2 6h4M8 13l-3 6H2"/></svg>
+    </button>
+    <button data-pad="fire" aria-label="Fire">
+      <svg viewBox="0 0 32 32"><path d="m8 21 11-11q4-4 9-6-2 5-6 9L11 24Zm-2 2 3 3m-5 0 2 2M18 11l3 3M6 16l6-6m4 16 5-5"/></svg>
+    </button>
+    <button id="padZoom" data-pad="zoom" aria-label="Zoom" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M2 12h5m10 0h5M12 2v5m0 10v5"/><circle cx="12" cy="12" r="1"/></svg>
+    </button>
+    <button data-pad="reload" aria-label="Reload">
+      <svg viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 19 16M20 4v6h-6M10 15v-5l2-2 2 2v5z"/></svg>
+    </button>
+    <button data-pad="gate" aria-label="Switch gates">
+      <svg viewBox="0 0 24 24"><path d="M5 21V3h14v18M3 21h4m10 0h4M5 6h14M5 9h14m-10 6 3-3 3 3m-3-3v7"/></svg>
+    </button>
+    <button data-pad="pause" aria-label="Pause">
+      <svg viewBox="0 0 24 24"><path d="M9 6v12m6-12v12" stroke-width="3.3"/></svg>
+    </button>
+  </div>
   <p id="mouseHint" role="status" hidden>Move the mouse to aim. Hold Shift to reposition the cursor.</p>
   <div id="splash">
     <h1 data-title="Frontline">Frontline</h1>
     <p id="message" role="status">Loading arena…</p>
-    <span id="version">v2026.12.27.54143</span>
+    <span id="version">v2026.12.28.16253</span>
   </div>
 </div>
 <script>
@@ -167,6 +403,167 @@ const progress = (what, bytes) => {
 /* Some embedded browsers expose pointer lock but reject the request.
    Handle both the event-only API and browsers that return a promise. */
 const stage = document.getElementById('stage');
+// The menu switch changes input only. Device defaults for rendering stay independent.
+const controller = (() => {
+  const mobile = !!(navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+  const toggle = document.getElementById('padSwitch');
+  const hands = document.querySelectorAll('#padHands button');
+  const pad = document.getElementById('pad');
+  const crouch = pad.querySelector('[data-pad=crouch]');
+  const preference = 'frontline.virtualController';
+  const handPreference = 'frontline.controllerHand';
+  let enabled = mobile;
+  let hand = 'right';
+  try {
+    const saved = localStorage.getItem(preference);
+    if (saved !== null) enabled = saved === 'on';
+    if (localStorage.getItem(handPreference) === 'left') hand = 'left';
+  } catch { /* Private browsing may block storage. */ }
+
+  function showChoice() {
+    toggle.setAttribute('aria-checked', String(enabled));
+    document.body.classList.toggle('virtual', enabled);
+    for (const button of hands)
+      button.setAttribute('aria-pressed', String(button.dataset.hand === hand));
+    pad.dataset.hand = hand;
+    const moveSide = hand === 'right' ? 'left' : 'right';
+    pad.setAttribute('aria-label', `Drag on the ${moveSide} to move and on the ${hand} to aim`);
+  }
+  showChoice();
+  toggle.addEventListener('click', () => {
+    enabled = !enabled;
+    showChoice();
+    toggle.blur();
+    try { localStorage.setItem(preference, enabled ? 'on' : 'off'); } catch {}
+  });
+  for (const button of hands) {
+    button.addEventListener('click', () => {
+      hand = button.dataset.hand;
+      showChoice();
+      button.blur();
+      try { localStorage.setItem(handPreference, hand); } catch {}
+    });
+  }
+
+  // Keep compatibility mouse events away from the game's fire and look handlers.
+  for (const element of [document.getElementById('padOptions'), pad]) {
+    for (const type of ['mousedown', 'mousemove', 'mouseup', 'keydown', 'keyup'])
+      element.addEventListener(type, event => event.stopPropagation());
+  }
+  const fingers = new Map();
+  const held = new Set();
+  const FIRE = 0, ZOOM = 2, ESC = 27;
+  const DEAD_ZONE = 8, REACH = 40;
+  function occupied(action) {
+    for (const finger of fingers.values())
+      if (finger.action === action) return true;
+    return false;
+  }
+  function press(key, down) {
+    if (held.has(key) === down) return;
+    if (down) held.add(key);
+    else held.delete(key);
+    Module._page_pad_key(typeof key === 'string' ? key.charCodeAt(0) : key, down);
+  }
+  function tap(key) {
+    press(key, true);
+    press(key, false);
+  }
+  function move(x, y, length) {
+    // Ignore taps and small tremors. The simulation has eight movement directions.
+    const threshold = length <= DEAD_ZONE ? DEAD_ZONE : length * Math.sin(Math.PI / 8);
+    press('W', -y > threshold);
+    press('S', y > threshold);
+    press('A', -x > threshold);
+    press('D', x > threshold);
+  }
+  function update(finger, event) {
+    const x = event.clientX - finger.x, y = event.clientY - finger.y;
+    // A tap toggles crouch. A drag from the same spot still aims.
+    if (finger.action === 'crouch' && Math.hypot(x, y) > DEAD_ZONE) {
+      finger.button.classList.remove('down');
+      finger.button = null;
+      finger.action = occupied('look') ? null : 'look';
+    }
+    if (finger.action === 'move') {
+      const length = Math.hypot(x, y);
+      // Follow a long swipe so reversing never means dragging all the way back.
+      if (length > REACH) {
+        finger.x = event.clientX - REACH * x / length;
+        finger.y = event.clientY - REACH * y / length;
+      }
+      move(x, y, length);
+    } else if (finger.action === 'look' || finger.action === 'fire') {
+      // A swipe of about a third of a landscape phone turns 90 degrees.
+      const gain = 3300 / Math.max(600, innerWidth);
+      Module._page_pad_aim(x * gain, y * gain);
+      finger.x = event.clientX;
+      finger.y = event.clientY;
+    }
+  }
+  function finish(id, released = false) {
+    const finger = fingers.get(id);
+    if (!finger) return;
+    fingers.delete(id);
+    finger.button?.classList.remove('down');
+    if (finger.action === 'move') move(0, 0, 0);
+    if (finger.action === 'fire') press(FIRE, false);
+    if (finger.action === 'crouch' && released) {
+      press('C', !held.has('C'));
+      crouch.setAttribute('aria-pressed', String(held.has('C')));
+    }
+    if (pad.hasPointerCapture(id)) pad.releasePointerCapture(id);
+  }
+  function reset() {
+    for (const id of fingers.keys()) finish(id);
+    for (const key of held) press(key, false);
+    crouch.setAttribute('aria-pressed', 'false');
+  }
+  pad.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || pad.hidden) return;
+    event.preventDefault();
+    const button = event.target.closest('[data-pad]');
+    // Pick a role once. Crossing the middle never swaps the two thumbs.
+    const side = event.clientX < innerWidth / 2 ? 'left' : 'right';
+    const action = button?.dataset.pad || (side === hand ? 'look' : 'move');
+    if (occupied(action)) return;
+    const finger = { action, button, x: event.clientX, y: event.clientY };
+    fingers.set(event.pointerId, finger);
+    pad.setPointerCapture(event.pointerId);
+    button?.classList.add('down');
+    switch (action) {
+      case 'fire': press(FIRE, true); break;
+      case 'zoom': tap(ZOOM); break;
+      case 'reload': tap('R'); break;
+      case 'gate': tap('E'); break;
+      case 'pause': reset(); tap(ESC); break;
+    }
+  });
+  pad.addEventListener('pointermove', event => {
+    const finger = fingers.get(event.pointerId);
+    if (finger) update(finger, event);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+    pad.addEventListener(type, event => finish(event.pointerId, type === 'pointerup'));
+  window.addEventListener('blur', reset);
+  window.addEventListener('resize', reset);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) reset();
+  });
+  return {
+    mobile,
+    get enabled() { return enabled; },
+    ready() { toggle.hidden = captureWanted; },
+    play(active) {
+      if (!active) reset();
+      document.body.classList.toggle('playing', active);
+      toggle.hidden = active || !started;
+      pad.hidden = !(active && enabled);
+    }
+  };
+})();
+
 const mouseHint = document.getElementById('mouseHint');
 let captureWanted = false;
 let capturePending = false;
@@ -203,6 +600,8 @@ function requestCapture() {
 function captureMouse(active) {
   if (active === captureWanted) return;
   captureWanted = active;
+  controller.play(active);
+  if (active && controller.enabled) return;
   if (active) return requestCapture();
   attempts = 0;
   clearTimeout(hintTimer);
@@ -213,7 +612,7 @@ function captureMouse(active) {
 // The game consumes clicks on a later frame. Ask while the browser is
 // dispatching the original gesture, without swallowing the game event.
 stage.addEventListener('mousedown', event => {
-  if (!started || !splash.hidden || !optionsPanel) return;
+  if (controller.enabled || !started || !splash.hidden || !optionsPanel) return;
   if (captureWanted) {
     if (event.button === 0 || event.button === 2) requestCapture();
   } else if (event.button === 0 && !optionsPanel.hidden && !optionsPanel.contains(event.target)) {
@@ -231,6 +630,7 @@ document.addEventListener('pointerlockchange', () => {
 });
 
 var Module = {
+  mobile: controller.mobile,
   bindMouse: panel => { optionsPanel = panel; },
   captureMouse,
   setStatus: (text) => {
@@ -269,6 +669,7 @@ var Module = {
     stopWatching();
     document.getElementById('overlay').hidden = false;
     splash.hidden = true;
+    controller.ready();
   },
   printErr: (text) => console.warn(text),
   onAbort: (why) => fail(why),
@@ -307,6 +708,10 @@ var Module = {
   if (!options.length || (gl && !options.some(s =>
       ['--neural-radiance', '--neural-shading', '--no-neural'].includes(s))))
     options.push('--neural-radiance');
+  if (controller.mobile) {
+    if (!options.includes('--tier')) options.push('--tier', 'low');
+    if (!fps && !options.includes('--fps')) fps = '30';
+  }
   if (fps) options.push('--fps', fps);
   Module.arguments = options;
   await load('models.js');
