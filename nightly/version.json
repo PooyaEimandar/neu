@@ -1,6 +1,6 @@
 {
   "channel": "nightly",
-  "version": "v2026.12.28.22809",
-  "commit": "f6c7d71befa7e085a4d905754a8449abcc9ca85b",
-  "run": 52238532591
+  "version": "v2026.12.28.39732",
+  "commit": "e9e22809f2a5625e4191c2141800343ffbc5f15a",
+  "run": 52281231260
 }
