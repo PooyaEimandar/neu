@@ -129,7 +129,10 @@ vertex VMOut kilnVertex(uint i [[vertex_id]],device const uint2 *mesh [[buffer(0
     o.position=float4(eye.xy/(float2(.76f,.4275f)*zoom),eye.z-.05f,eye.z);
     if(mirror==2) {
         v.y-=botFloor(p);
-        o.position=float4(shadowCoord(v,p[1].xy),1-v.y/3.f,1);
+        // Keep contact under resting limbs. Only raised parts cast sideways.
+        float depth=1-v.y/3.f;
+        if(p[10].z<0)v.y=max(0.f,v.y-.35f);
+        o.position=float4(shadowCoord(v,p[1].xy),depth,1);
     }
     o.local=src.bind.xyz;
     o.rest=src.normal;

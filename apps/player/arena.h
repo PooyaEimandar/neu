@@ -307,6 +307,12 @@ struct player_session {
 	const struct neu_policy *bots;
 	bool solo;
 	u32 round_seed;
+	/* A gate interval can outlast a 90-second round. */
+	struct {
+		u32 seed;
+		u32 ticks;
+		bool center_open;
+	} gates;
 	/* The next point of a scripted route. */
 	size_t script_goal;
 	struct neu_patrol bot;

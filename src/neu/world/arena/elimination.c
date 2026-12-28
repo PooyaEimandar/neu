@@ -47,7 +47,7 @@ bool neu_round_equal(const struct neu_round *a, const struct neu_round *b)
 {
 	u32 i;
 
-	if (a->tick != b->tick || a->open != b->open ||
+	if (a->tick != b->tick || a->open != b->open || a->gates != b->gates ||
 	    a->protect_allies != b->protect_allies || a->result != b->result ||
 	    a->struck != b->struck)
 		return false;
@@ -556,14 +556,18 @@ bool neu_round_sees(const struct neu_round *round, u32 viewer, u32 target,
 	return false;
 }
 
-/* Turn the gates when a living fighter asks and nobody stands in the way. */
+/* The clock can switch gates even when the host is spectating. */
 static void toggle_gate(struct neu_round *round,
 			const struct neu_command commands[NEU_FIGHTERS],
 			const struct neu_place places[NEU_FIGHTERS], u32 living)
 {
-	bool asked = false;
+	bool asked = round->gates == NEU_GATE_SWITCH;
 	u32 i;
 
+	if (round->gates == NEU_GATE_HOLD)
+		return;
+	if (asked)
+		round->gates = NEU_GATE_HOLD;
 	for (i = 0; i < NEU_FIGHTERS && !asked; i++)
 		asked = (living >> i & 1U) != 0 && !round->players[i].frozen &&
 			commands[i].toggle;

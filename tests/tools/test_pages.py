@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,45 @@ class Version(unittest.TestCase):
         self.assertEqual(self.version(epoch=86399), "v1970.01.01.86399")
         self.assertEqual(self.version(epoch=86400), "v1970.01.02.0")
         self.assertEqual(self.version(epoch=86400 + 7), "v1970.01.02.7")
+
+    def test_existing_build_follows_merges_across_midnight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cmake").mkdir()
+            shutil.copyfile(ROOT / "cmake/Version.cmake", root / "cmake/Version.cmake")
+            (root / "CMakeLists.txt").write_text(
+                'cmake_minimum_required(VERSION 3.28)\n'
+                'include(cmake/Version.cmake)\n'
+                'project(versions NONE)\n'
+                'file(WRITE "${CMAKE_BINARY_DIR}/version" "${NEU_VERSION}")\n')
+            env = dict(PATH=os.environ["PATH"], HOME=tmp, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
+                       GIT_AUTHOR_EMAIL="test@example.org", GIT_COMMITTER_EMAIL="test@example.org")
+
+            def run(*args, date="2000-01-01T23:59:59Z"):
+                return subprocess.check_output(
+                    args, cwd=root, text=True, stderr=subprocess.PIPE,
+                    env=dict(env, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)).strip()
+
+            def check(version):
+                run("cmake", "--build", "build")
+                self.assertEqual((root / "build/version").read_text(), version)
+                self.assertEqual(run("cmake", "-P", "cmake/Version.cmake"), version)
+
+            run("git", "init", "-b", "main")
+            run("git", "add", "CMakeLists.txt", "cmake")
+            run("git", "commit", "-m", "Start")
+            run("cmake", "-S", ".", "-B", "build")
+            check("v2000.01.01.86399")
+            # A feature branch with a fast clock mustn't advance main's clock.
+            run("git", "switch", "-c", "feature")
+            run("git", "commit", "--allow-empty", "-m", "Feature", date="2001-01-01T00:00:00Z")
+            run("git", "switch", "main")
+            run("git", "merge", "--no-ff", "feature", "-m", "Merge")
+            check("v2000.01.02.0")
+            run("git", "commit", "--allow-empty", "-m", "Squash", date="1999-12-31T12:00:00Z")
+            check("v2000.01.02.1")
+            check("v2000.01.02.1")
 
     def test_release_tag(self):
         for value in ("v2026.08.24.28696", "v2024.02.29.0", "v2000.02.29.86399"):
@@ -90,16 +130,24 @@ class Pages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selected main commit"):
             self.publish("stable", 10, 4, commit="9")
 
-    def test_retry_tag_collision_and_tag_order(self):
+    def test_retries_keep_the_version_and_new_commits_advance_it(self):
         self.publish("nightly", 10, 1)
-        self.publish("stable", 10, 2)
+        self.publish("nightly", 10, 2)
         self.publish("stable", 10, 3)
-        self.publish("nightly", 10, 4, commit="other")
+        self.publish("stable", 10, 4)
         with self.assertRaisesRegex(ValueError, "different commit"):
-            self.publish("stable", 10, 5, commit="other")
-        self.publish("nightly", 9, 6)
-        with self.assertRaisesRegex(ValueError, "older tag"):
-            self.publish("stable", 9, 7)
+            self.publish("nightly", 10, 5, commit="other")
+        with self.assertRaisesRegex(ValueError, "older version"):
+            self.publish("nightly", 9, 6)
+        # Stable must also reject a conflicting or older legacy nightly.
+        manifest = self.previous / "version.json"
+        stable = json.loads(manifest.read_text())
+        manifest.write_text(json.dumps(stable | {"commit": "other"}))
+        with self.assertRaisesRegex(ValueError, "different commit"):
+            self.publish("stable", 10, 7)
+        manifest.write_text(json.dumps(stable | {"version": "v2026.08.24.11"}))
+        with self.assertRaisesRegex(ValueError, "older version"):
+            self.publish("stable", 10, 8)
 
     def test_live_check_detects_stale_root_and_nightly(self):
         self.publish("nightly", 1, 1)

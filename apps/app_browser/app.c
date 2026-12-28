@@ -95,7 +95,6 @@ static enum player_key find_key(const char *code)
 		{ "Digit1", PLAYER_KEY_1 },
 		{ "Digit2", PLAYER_KEY_2 },
 		{ "Tab", PLAYER_KEY_TAB },
-		{ "Space", PLAYER_KEY_SPACE },
 		{ "Escape", PLAYER_KEY_ESCAPE },
 		{ "Enter", PLAYER_KEY_RETURN },
 		{ "NumpadEnter", PLAYER_KEY_RETURN },
@@ -103,13 +102,13 @@ static enum player_key find_key(const char *code)
 	static const enum player_key letters['Z' - 'A' + 1] = {
 		['A' - 'A'] = PLAYER_KEY_A, ['B' - 'A'] = PLAYER_KEY_B,
 		['C' - 'A'] = PLAYER_KEY_C, ['D' - 'A'] = PLAYER_KEY_D,
-		['E' - 'A'] = PLAYER_KEY_E, ['F' - 'A'] = PLAYER_KEY_F,
-		['G' - 'A'] = PLAYER_KEY_G, ['H' - 'A'] = PLAYER_KEY_H,
-		['M' - 'A'] = PLAYER_KEY_M, ['N' - 'A'] = PLAYER_KEY_N,
-		['O' - 'A'] = PLAYER_KEY_O, ['P' - 'A'] = PLAYER_KEY_P,
-		['Q' - 'A'] = PLAYER_KEY_Q, ['R' - 'A'] = PLAYER_KEY_R,
-		['S' - 'A'] = PLAYER_KEY_S, ['T' - 'A'] = PLAYER_KEY_T,
-		['W' - 'A'] = PLAYER_KEY_W, ['Y' - 'A'] = PLAYER_KEY_Y,
+		['F' - 'A'] = PLAYER_KEY_F, ['G' - 'A'] = PLAYER_KEY_G,
+		['H' - 'A'] = PLAYER_KEY_H, ['M' - 'A'] = PLAYER_KEY_M,
+		['N' - 'A'] = PLAYER_KEY_N, ['O' - 'A'] = PLAYER_KEY_O,
+		['P' - 'A'] = PLAYER_KEY_P, ['Q' - 'A'] = PLAYER_KEY_Q,
+		['R' - 'A'] = PLAYER_KEY_R, ['S' - 'A'] = PLAYER_KEY_S,
+		['T' - 'A'] = PLAYER_KEY_T, ['W' - 'A'] = PLAYER_KEY_W,
+		['Y' - 'A'] = PLAYER_KEY_Y,
 	};
 	size_t i;
 

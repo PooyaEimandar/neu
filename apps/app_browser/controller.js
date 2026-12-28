@@ -131,7 +131,6 @@ const controller = (() => {
       case 'fire': press(FIRE, true); break;
       case 'zoom': tap(ZOOM); break;
       case 'reload': tap('R'); break;
-      case 'gate': tap('E'); break;
       case 'pause': reset(); tap(ESC); break;
     }
   });

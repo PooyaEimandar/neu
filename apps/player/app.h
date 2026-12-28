@@ -77,7 +77,6 @@ enum player_key : u8 {
 	PLAYER_KEY_B,
 	PLAYER_KEY_C,
 	PLAYER_KEY_D,
-	PLAYER_KEY_E,
 	PLAYER_KEY_F,
 	PLAYER_KEY_G,
 	PLAYER_KEY_H,
@@ -95,7 +94,6 @@ enum player_key : u8 {
 	PLAYER_KEY_1,
 	PLAYER_KEY_2,
 	PLAYER_KEY_TAB,
-	PLAYER_KEY_SPACE,
 	PLAYER_KEY_ESCAPE,
 	/* Return, and Enter on the keypad. */
 	PLAYER_KEY_RETURN,

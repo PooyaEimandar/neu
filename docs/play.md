@@ -25,11 +25,13 @@ Neural Radiance uses the light-transfer field to give wall strips more influence
 
 The keys also work during a match, and the round goes on. **0** turns the networks off and, pressed again, back to the mode that was on, to compare the two. Everything is loaded beforehand, so the frame of a switch takes at most about 0.4 ms longer than the others. Without networks a frame takes about a third less GPU time than Neural Shading's: 2.6 instead of 4.0 ms at High, 1.1 instead of 1.7 ms at Low.
 
-**The arena.** Frontline is an indoor arena of 36 × 42 m with a protected start at the north and south ends and five routes to the middle: Workshop, Service, Center, Turbine pit and Gallery. **E** opens Service and closes Center, or the reverse. `examples/frontline.c` draws this plan from the simulation's map, with ten solo opening runs; [Repository layout](layout.md) says how to regenerate it.
+**The arena.** Frontline is a 36 × 42 m indoor arena with protected starts at the north and south ends. Five routes lead to the middle through Workshop, Service, Center, Turbine pit and Gallery. [Repository layout](layout.md) explains how to regenerate the map and its ten solo opening runs.
+
+**Gates.** Center starts open and Service starts closed. After a random 30–180 seconds of play, Center closes and Service opens. After another independently chosen 30–180 seconds, they switch back. The cycle repeats across rounds. If someone stands in the closing doorway, both gates wait until it clears. In LAN matches the host controls the timer.
 
 ![Frontline floor plan with the five routes from each start to the middle](frontline.svg)
 
-**Controls.** WASD to move, hold **C** to crouch and move at half speed, mouse to aim, right-click to toggle zoom, left-click to fire in either view, **R** to reload, **E** for the shutter or gates, **N** for a new round, **G** to step through the render-layer inspector. In Neural Radiance, **H** toggles scene memory and **Y** temporal filtering.
+**Controls.** WASD to move, hold **C** to crouch and move at half speed, mouse to aim, right-click to toggle zoom, left-click to fire in either view, **R** to reload, **N** for a new round, **G** to step through the render-layer inspector. In Neural Radiance, **H** toggles scene memory and **Y** temporal filtering.
 
 Press **P** during play to freeze all NPCs on both teams. Press it again to resume. Human players can still move and shoot, frozen NPCs can take hits, and the round clock continues. Only the LAN host can toggle this. A new round unfreezes everyone.
 

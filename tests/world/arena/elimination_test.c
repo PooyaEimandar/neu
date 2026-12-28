@@ -315,6 +315,22 @@ NEU_TEST(teammate_finishes_round_after_human_dies)
 	CHECK_EQ(r.result, NEU_WON_FIRST);
 }
 
+NEU_TEST(timed_gates_ignore_manual_commands)
+{
+	struct neu_command cmds[NEU_FIGHTERS] = { [3] = { .toggle = true } };
+	struct neu_round r;
+
+	neu_round_init(&r);
+	r.gates = NEU_GATE_HOLD;
+	neu_round_step(&r, cmds);
+	CHECK(r.open);
+	r.gates = NEU_GATE_SWITCH;
+	neu_round_step(&r, cmds);
+	CHECK(!r.open);
+	neu_round_step(&r, cmds);
+	CHECK(!r.open);
+}
+
 NEU_TEST(gates_and_timer_include_the_last_slot)
 {
 	struct neu_command cmds[NEU_FIGHTERS] = { { .toggle = true } };

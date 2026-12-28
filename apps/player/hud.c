@@ -515,8 +515,8 @@ static void add_brand(struct player_hud_views *v)
 	struct player_view *bar;
 	int i;
 
-	v->brand =
-		panel(v->panels, rect(0.0, 0.0, 236.0, height), INK, 0.84, 10.0);
+	v->brand = panel(v->panels, rect(0.0, 0.0, 236.0, height), INK, 0.84,
+			 10.0);
 	for (i = 0; i < 3; i++) {
 		bar = panel(v->brand,
 			    rect(14.5 + (double)i * 7.0, y, bar_w, bar_h), MINT,
@@ -648,8 +648,7 @@ static void add_keys(struct player_view *menu)
 	} keys[] = {
 		{ "WASD", 46.0, "Move", 42.0 }, { "C", 25.0, "Crouch", 54.0 },
 		{ "LMB", 39.0, "Fire", 32.0 },	{ "RMB", 40.0, "Zoom", 45.0 },
-		{ "E", 25.0, "Door", 39.0 },	{ "R", 25.0, "Reload", 53.0 },
-		{ "Esc", 36.0, "Pause", 52.0 },
+		{ "R", 25.0, "Reload", 53.0 },	{ "Esc", 36.0, "Pause", 52.0 },
 	};
 	const double height = 25.0;
 	double x = 4.0;
@@ -1033,7 +1032,7 @@ static void show_play_hint(struct label *label,
 		set(label, freeze);
 	else
 		setf(label,
-		     "%s   %s   M Map   E Gates   R Reload   G Layers   0 Neural   Esc Options",
+		     "%s   %s   M Map   R Reload   G Layers   0 Neural   Esc Options",
 		     freeze, mode);
 }
 
@@ -1147,7 +1146,7 @@ static void show_menu_hint(struct label *label,
 		set(label, world ? "T   3v3    B   NPC fire    H   Memory    "
 				   "Y   Temporal" :
 				   "T   3v3     -     M   Map     -     "
-				   "B   NPC fire     -     E   Gates");
+				   "B   NPC fire");
 	}
 }
 

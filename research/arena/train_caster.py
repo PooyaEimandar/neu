@@ -48,6 +48,8 @@ def senses(pose, bank):
     s, c = pose[6], pose[7]
     rows = np.zeros((5, SENSES), np.float32)
     rows[:, :len(POSE)] = pose[POSE]
+    # Match neu_caster_rows even if a future capture animates the head scan.
+    rows[:, POSE.index(54)] = 0
     rows[:4, len(POSE)] = c * bank[:, 0] - s * bank[:, 1]
     rows[:4, len(POSE) + 1] = s * bank[:, 0] + c * bank[:, 1]
     rows[:4, len(POSE) + 2] = LAMP_HEIGHT - pose[19]

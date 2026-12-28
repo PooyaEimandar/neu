@@ -35,21 +35,22 @@ def check(page, url, query, expected, setup="", timeout=45):
         wait(page, f"location.search === '{query}' && !!document.getElementById('splash')")
         wait(page, "document.getElementById('splash')?.hidden || document.body?.dataset.status", timeout)
         state = page.value("[document.body.dataset.gpu, document.body.dataset.status]")
-        files = page.value("performance.getEntriesByType('resource').map(e => e.name.split('/').pop())"
-                           ".filter(f => /\\.(data|wasm)$/.test(f)).sort()")
+        timings = page.value("performance.getEntriesByType('resource').map(e => "
+                             "[e.name.split('/').pop(), e.startTime, e.responseEnd])")
+        files = sorted(t[0] for t in timings if t[0].partition('?')[0].endswith(('.data', '.wasm')))
         if expected is None:
             assert state == [None, "1"] and not files, (query, state, files)
             assert page.value("document.getElementById('message').textContent") == START_ERROR
         else:
             allowed = ("webgpu", "webgl2") if expected == "auto" else (expected,)
             assert state[0] in allowed and state[1] is None, (query, state, page.value("document.body.innerText"))
-            names = ["models.data", "neu_gl.wasm" if state[0] == "webgl2" else "neu.wasm"]
+            version = page.value("document.getElementById('version').textContent")
+            renderer = "neu_gl" if state[0] == "webgl2" else "neu"
+            names = ["models.data", f"{renderer}.wasm?v={version}"]
             assert files == names, (query, files)
             # Neither loader script should delay the selected Wasm download.
-            timings = page.value("performance.getEntriesByType('resource').map(e => "
-                                 "[e.name.split('/').pop(), e.startTime, e.responseEnd])")
-            scripts = [entry for entry in timings if entry[0] in ('neu.js', 'neu_gl.js')]
-            assert len(scripts) == 1 and scripts[0][0] == names[1].replace('.wasm', '.js'), timings
+            scripts = [entry for entry in timings if entry[0].partition('?')[0] in ('neu.js', 'neu_gl.js')]
+            assert len(scripts) == 1 and scripts[0][0] == f"{renderer}.js?v={version}", timings
             assert next(t[1] for t in timings if t[0] == names[1]) <= scripts[0][2], timings
         print(query or "(default)", "->", state[0] or "error as expected", flush=True)
         return state[0]
@@ -75,7 +76,7 @@ def error_handling(page, url):
     for filename, fps in (("neu_gl.wasm", 30), ("models.data", 60)):
         script = page.call("Page.addScriptToEvaluateOnNewDocument", source=f"""
             const originalFetch = window.fetch;
-            window.fetch = (file, ...args) => String(file).endsWith('{filename}')
+            window.fetch = (file, ...args) => new URL(file, location.href).pathname.endsWith('{filename}')
                 ? Promise.resolve(new Response(null, {{status: 503}})) : originalFetch(file, ...args);
         """)
         try:
@@ -579,7 +580,8 @@ def menu_pacing(page, initial="60"):
         const labels = [...document.querySelectorAll('#overlay .text')];
         const range = document.createRange();
         const version = document.getElementById('version').textContent;
-        return [version, '30', '60', 'On - Locked', 'WASD', 'C', 'LMB', 'RMB', 'E', 'R', 'Esc'].every(title => {
+        if (labels.some(v => ['E', 'Door'].includes(v.textContent))) return false;
+        return [version, '30', '60', 'On - Locked', 'WASD', 'C', 'LMB', 'RMB', 'R', 'Esc'].every(title => {
             const label = labels.find(v => v.textContent === title && v.offsetWidth);
             const box = (title === version ? label : label.parentElement).getBoundingClientRect();
             range.selectNodeContents(label);
@@ -728,7 +730,7 @@ def virtual_controller(page, url, backend):
     tap("[data-pad=crouch]")
     wait(page, "keys[67]?.join() === 'true'")
     tap("[data-pad=crouch]")
-    tap("[data-pad=gate]")
+    assert page.value("!document.querySelector('[data-pad=gate]')")
     tap("#padZoom")
     wait(page, "padZoom.getAttribute('aria-pressed') === 'true'")
     tap("#padZoom")
@@ -774,7 +776,7 @@ def virtual_controller(page, url, backend):
     wait(page, "!keys[87].at(-1) && !keys[0].at(-1)")
     tap("[data-pad=reload]")
     wait(page, "document.body.innerText.includes('12 / 12')")
-    assert page.value("[67,69,82].every(code => keys[code].join() === 'true,false')")
+    assert page.value("[67,82].every(code => keys[code].join() === 'true,false')")
     resize(568, 320)
     layout()
     tap("[data-pad=pause]")

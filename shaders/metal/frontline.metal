@@ -112,7 +112,8 @@ inline BayLight yardLight(Ray r,Hit h,constant float4 *p,texture2d<float> map,
     float3 ivory=float3(2.45f,2.12f,1.86f);
     float3 yellow=float3(2.61f,1.18f,.044f);
     Surface s={4,float3(1),float3(0),1,.55f,float2(0),0};
-    bool kit=boxKit(h);
+    bool shaped=boxKit(h);
+    bool kit=shaped;
     BoxSpot box={};
     // The scan of what the surface is of, and which part of it.
     uint layer=SheetSteel;
@@ -514,9 +515,11 @@ inline BayLight yardLight(Ray r,Hit h,constant float4 *p,texture2d<float> map,
             YardLamp lamp=wallLamp(block,side,side?x.x:x.z,uv.x);
             float2 eye=-float2(dot(r.d,tangent),r.d.y),place=uv;
             float facing=saturate(-dot(h.n,r.d));
-            if(kit){
-                // The lamp hangs before the folds of the sheet, not in them.
-                float4 b=yardBoxes[max(0,block)];
+            if(shaped){
+                // Only boxRefine moved the hit behind a folded face. Flat
+                // workshop lockers also use the kit textures, even on the
+                // outer wall where there is no yardBoxes entry.
+                float4 b=yardBoxes[block];
                 float2 out=h.n.xz*(select(b.xy,b.zw,h.n.xz>0)-x.xz);
                 place+=eye*((out.x+out.y)/max(.05f,facing));
             }
