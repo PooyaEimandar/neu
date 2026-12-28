@@ -357,10 +357,15 @@ def fixture_damage(page, url):
         policy = "" if capture else "Element.prototype.requestPointerLock = undefined;"
         check(page, url, "?gpu=webgl2&--tier&low&--neural-radiance", "webgl2", setup + policy)
         assert page.value("window.roomSize") == [640, 360]
-        key(page, "Enter")
+        # Queue both keys before the first simulation tick. Waiting for pointer
+        # lock first can freeze a teammate in the route out of spawn.
+        page.value("""
+            for (const code of ['Enter', 'KeyP'])
+                for (const type of ['keydown', 'keyup'])
+                    window.dispatchEvent(new KeyboardEvent(type, {code}));
+        """)
         wait(page, "!!document.pointerLockElement" if capture else "!document.getElementById('mouseHint').hidden")
         wait(page, "document.body.innerText.includes('GL NR')")
-        key(page, "KeyP")
         wait(page, "document.body.innerText.includes('NPCs frozen')")
 
     def wait_ticks(ticks):
