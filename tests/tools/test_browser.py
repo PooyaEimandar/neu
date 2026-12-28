@@ -243,6 +243,8 @@ def fixture_damage(page, url):
                 const pitch = this.getUniformLocation(program, 'p[3]');
                 const readout = this.getUniformLocation(program, 'readout');
                 window.gameTick = () => this.getUniform(program, readout)[0];
+                // The LCD clock runs at 60 Hz and wraps once a minute.
+                window.ticksSince = start => (gameTick() - start + 3600) % 3600;
                 window.camera = () => [...this.getUniform(program, p), this.getUniform(program, pitch)[0]];
                 const feet = this.getUniformLocation(program, 'feet[0]');
                 window.firstActor = () => [...this.getUniform(program, feet)];
@@ -349,26 +351,37 @@ def fixture_damage(page, url):
         key(page, "KeyP")
         wait(page, "document.body.innerText.includes('NPCs frozen')")
 
+    def wait_ticks(ticks):
+        wait(page, f"ticksSince({page.value('gameTick()')}) >= {ticks}")
+
     def walk(code, target):
         # Stop on the first rendered frame past the waypoint. Polling from
         # Python can overshoot the narrow gap beside the spawn wall.
-        reached = page.value(f"""(async () => {{
+        # The longest leg is under 15 m at 0.09 m/tick. Allow six game seconds.
+        page.value(f"""void (async () => {{
             const send = type => window.dispatchEvent(new KeyboardEvent(type, {{code:'{code}'}}));
             const frame = () => new Promise(requestAnimationFrame);
-            const start = performance.now();
+            const reached = () => {target};
+            const start = gameTick();
+            const state = window.walkState = {{ticks: 0}};
             send('keydown');
             try {{
-                while (!({target})) {{
-                    if (performance.now() - start > 12000) return false;
+                while (!reached() && state.ticks < 6 * 60) {{
                     await frame();
+                    state.ticks = ticksSince(start);
                 }}
             }} finally {{
                 send('keyup');
                 await frame();
             }}
-            return true;
+            state.position = camera();
+            state.reached = reached();
         }})()""")
-        assert reached, (code, target, page.value("camera()"))
+        # A walk can outlast one DevTools command. Use the real-time timeout
+        # only if the simulation stops advancing.
+        while "reached" not in (result := page.value("window.walkState")):
+            wait(page, f"'reached' in walkState || walkState.ticks !== {result['ticks']}")
+        assert result["reached"], (code, target, result)
 
     def brightness(size, dy=0, raw=False, dx=0, reload=False):
         page.value(f"window.probe = {{size:{size},dy:{dy},dx:{dx},raw:{int(raw)},reload:{int(reload)}}}")
@@ -389,9 +402,7 @@ def fixture_damage(page, url):
         for kind in ("mousePressed", "mouseReleased"):
             page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
         wait(page, f"document.body.innerText.includes('{remaining:02} / 12')")
-        # The LCD clock wraps every 3600 ticks. Let recoil and flash settle
-        # for 0.4 seconds of simulation time, independent of rendering speed.
-        wait(page, f"(gameTick() - {page.value('gameTick()')} + 3600) % 3600 >= 24")
+        wait_ticks(24)  # Let recoil and flash settle for 0.4 game seconds.
 
     start()
     # Face the blue spawn wall. The support arm used to fill the left
@@ -533,12 +544,13 @@ def fixture_damage(page, url):
     aim(0, 0, 1.5)
     side = page.value("camera()[0]")
     page.call("Input.dispatchKeyEvent", type="keyDown", code="KeyA")
-    wait(page, f"camera()[0] < {side} - .4", timeout=6)
+    wait_ticks(8)
+    assert page.value("camera()[0]") < side - .4, "KeyA did not move the player"
     page.call("Input.dispatchKeyEvent", type="keyDown", code="MetaLeft", key="Meta", modifiers=4)
     page.call("Input.dispatchKeyEvent", type="keyUp", code="MetaLeft", key="Meta")
-    time.sleep(.3)
+    wait_ticks(18)
     side = page.value("camera()[0]")
-    time.sleep(.5)
+    wait_ticks(30)
     assert abs(page.value("camera()[0]") - side) < .02, "Command left a movement key down"
 
 
