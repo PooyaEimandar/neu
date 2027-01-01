@@ -149,6 +149,88 @@ NEU_TEST(lens_break_follows_shot_and_preserves_first_strike)
 	CHECK(left < 128 && d.lenses[index] > 128);
 }
 
+NEU_TEST(fracture_repeated_load_tears_adjacent_lamp_sections_once)
+{
+	const struct neu_impact centre = shoot(0, -19300, 0, 24600, 1);
+	struct neu_damage damage = {};
+	struct neu_lens lens;
+	u32 index, i;
+	u8 released = 0;
+	CHECK(neu_impact_lens(&lens, &centre));
+	index = neu_fixture_lens_base(lens.word) + __ffs(lens.bit);
+	for (i = 0; i < 8; i++) {
+		neu_damage_apply(&damage, &centre);
+		CHECK_EQ(damage.marks[0].arc, i == 0);
+		CHECK_EQ(damage.marks[0].shattered, i == 0);
+		CHECK_EQ(released & damage.splinters[0].section, 0);
+		released |= damage.splinters[0].section;
+		CHECK_EQ(damage.openings[index], released);
+		if (!i)
+			CHECK_EQ(__builtin_popcount(released), 1);
+	}
+	CHECK_GT(__builtin_popcount(released), 1);
+}
+
+NEU_TEST(fracture_history_survives_decal_recycling_and_replay)
+{
+	const struct neu_impact left = shoot(-3450, -5300, 0, -9000, 1);
+	const struct neu_impact right = shoot(-1300, -5300, 0, -9000, 1);
+	const struct neu_impact lamp = shoot(-620, -19300, 0, 24600, 2);
+	const struct neu_impact other = shoot(620, -19300, 0, 24600, 3);
+	const struct neu_impact lcd = shoot(-13240, -7270, 90000, -7500, 4);
+	const struct neu_impact corner = shoot(-13240, -6840, 90000, 7500, 5);
+	const struct neu_impact wall = shoot(5550, 0, 90000, 0, 6);
+	struct neu_damage d = {}, replay = {}, opposite = {};
+	struct neu_bit bit;
+	u32 index, i, k, before;
+	u8 first;
+
+	CHECK(neu_impact_lamp_bit(&bit, &lamp));
+	index = neu_fixture_lens_base(bit.word) + (u32)__builtin_ctz(bit.bit);
+	for (i = 0; i < 2; i++) {
+		struct neu_damage *state = i ? &replay : &d;
+		neu_damage_apply(state, &left);
+		CHECK(state->case_wear[0] && !state->broken);
+		neu_damage_apply(state, &lamp);
+		first = state->openings[index];
+		CHECK(first && state->marks[0].arc);
+		neu_damage_apply(state, &other);
+		CHECK(!state->marks[0].arc && !state->marks[0].shattered);
+		CHECK(state->splinters[0].section &&
+		      !(state->splinters[0].section & first));
+		CHECK_EQ(state->openings[index],
+			 first | state->splinters[0].section);
+		neu_damage_apply(state, &lcd);
+		CHECK_EQ(state->splinters[0].section, 0);
+		CHECK(state->wrecks[0].wear && state->marks[0].glass);
+		before = state->wrecks[0].wear;
+		for (k = 0; k < NEU_MARKS; k++)
+			neu_damage_apply(state, &wall);
+		CHECK_EQ(state->wrecks[0].wear, before);
+		CHECK(state->lens_wear[index] &&
+		      state->openings[index] != first);
+		neu_damage_apply(state, &corner);
+		CHECK_EQ(state->n_wrecks, 1);
+		CHECK_EQ(state->marks[0].strikes, 2);
+		CHECK_EQ(state->splinters[0].section, 7);
+		CHECK(state->wrecks[0].wear != before);
+		for (k = 0; k < 8; k++)
+			CHECK_GE((state->wrecks[0].wear >> (4 * k)) & 15U,
+				 (before >> (4 * k)) & 15U);
+		for (k = 1; k < NEU_CASE_HITS; k++) {
+			CHECK(!state->broken);
+			neu_damage_apply(state, &right);
+		}
+		CHECK_EQ(state->broken, 1);
+	}
+	CHECK(neu_damage_equal(&d, &replay));
+	/* Identical final shot, different first corner. */
+	for (k = 0; k < NEU_CASE_HITS; k++)
+		neu_damage_apply(&opposite, &right);
+	CHECK_EQ(opposite.broken, d.broken);
+	CHECK(memcmp(opposite.panels[0].energy, d.panels[0].energy, 8) != 0);
+}
+
 NEU_TEST(lamp_failures_are_local_and_survive_recycling)
 {
 	static const struct {

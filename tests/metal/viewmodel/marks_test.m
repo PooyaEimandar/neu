@@ -9,6 +9,7 @@
 #include "neu/gpu/gpu.h"
 #include "neu/render/embedded.h"
 #include "neu/renderer/viewmodel/events.h"
+#include "neu/renderer/practice.h"
 #include "neu/renderer/viewmodel/marks.h"
 #include "neu/world/arena/battle/damage.h"
 #include "test.h"
@@ -28,6 +29,219 @@ static struct neu_impact wall_mark(u32 tick, s16 x)
 static u32 mark_code(const struct neu_impact *mark)
 {
 	return neu_marks_code(neu_marks_mark_look(mark));
+}
+
+/* Count the submitted pieces, including batches shared across event kinds. */
+static u32 piece_count(const struct neu_debris_events *events)
+{
+	u32 total = 0;
+	u32 i;
+
+	for (i = 0; i < events->n_ranges; i++) {
+		const struct neu_debris_range *range = &events->ranges[i];
+		u32 first;
+		u32 count;
+
+		neu_debris_vertices(range, false, &first, &count);
+		CHECK_EQ(first, NEU_CASE_PIECES * 6 + range->first * 36);
+		CHECK_EQ(count, range->pieces * 36);
+		neu_debris_vertices(range, true, &first, &count);
+		CHECK_EQ(first, range->first * 6);
+		CHECK_EQ(count, range->pieces * 6);
+		CHECK_LE(range->instances, events->count);
+		total += range->pieces * range->instances;
+	}
+	return total;
+}
+
+NEU_TEST(shooting_the_same_screen_releases_each_shard_once)
+{
+	const struct neu_pose panel = { -13240, -6990, 90000 };
+	const struct neu_pose lamp = { -620, -19300, 0 };
+	const struct neu_pose box = { -2375, -5300, 0 };
+	const float p[NEU_PARAMS] = {};
+	struct neu_damage damage = {};
+	struct neu_debris_events events;
+	struct neu_impact hit;
+	u32 i;
+
+	neu_damage_miss(&hit, panel, 0, false, 0, 1);
+	for (i = 1; i <= NEU_MONITOR_HITS + 1; i++) {
+		hit.tick = i;
+		neu_damage_apply(&damage, &hit);
+		neu_debris_collect(&events, &damage, i, p);
+		/* One crack, twelve pieces at blackout, six per further hit. */
+		CHECK_EQ(piece_count(&events),
+			 i == 1 ? 0U : min_t(u32, i * 6, 48));
+	}
+	CHECK_EQ(events.count, 7);
+	CHECK_EQ(events.n_ranges, 2);
+	CHECK_EQ(events.items[0].detail, 0.0F);
+	for (i = 1; i < events.count; i++)
+		CHECK_EQ(events.items[i].detail, (float)(48 - i * 6));
+
+	/* The strip comes off once. The fourth case hit adds all its panels. */
+	neu_damage_miss(&hit, lamp, 24600, false, 0, 10);
+	neu_damage_apply(&damage, &hit);
+	neu_damage_apply(&damage, &hit);
+	neu_damage_miss(&hit, box, -9000, false, 0, 11);
+	for (i = 0; i < NEU_CASE_HITS; i++)
+		neu_damage_apply(&damage, &hit);
+	neu_debris_collect(&events, &damage, 11, p);
+	CHECK_EQ(events.n_ranges, 3);
+	CHECK_EQ(events.count, 9);
+	CHECK_EQ(piece_count(&events), 48 + 12 + 48);
+	CHECK_EQ(events.items[0].kind, NEU_DEBRIS_CASE);
+	CHECK_EQ(events.items[1].kind, NEU_DEBRIS_LAMP);
+	CHECK_EQ(events.items[2].kind, NEU_DEBRIS_MONITOR);
+	/* At this distance only the case remains after the debris settles. */
+	neu_debris_collect(&events, &damage, 180, p);
+	CHECK_EQ(events.n_ranges, 1);
+	CHECK_EQ(piece_count(&events), 48);
+}
+
+static u32 response_at(const struct neu_debris_event *event, u32 i)
+{
+	return (u32)event->response[i / 2] >> ((i & 1) * 8) & 255;
+}
+
+NEU_TEST(debris_follows_the_struck_end_even_when_the_hit_slot_is_reused)
+{
+	const float p[NEU_PARAMS] = {};
+	struct neu_debris_events events;
+	struct neu_impact hit;
+	struct neu_damage damage;
+	u32 i;
+	u32 side;
+
+	for (side = 0; side < 2; side++) {
+		const struct neu_pose box = { side ? -1300 : -3450, -5300, 0 };
+		const struct neu_pose lamp = { side ? 620 : -620, -19300, 0 };
+		damage = (struct neu_damage){};
+		neu_damage_miss(&hit, box, -9000, false, 0, 1);
+		for (i = 0; i < NEU_CASE_HITS; i++)
+			neu_damage_apply(&damage, &hit);
+		neu_damage_miss(&hit, lamp, 24600, false, 0, 2);
+		neu_damage_apply(&damage, &hit);
+		neu_debris_collect(&events, &damage, 3, p);
+		CHECK_EQ(events.count, 2);
+		CHECK_EQ(piece_count(&events),
+			 NEU_CASE_PIECES + NEU_LENS_PIECES);
+		CHECK_GT(response_at(&events.items[0], 4 + side),
+			 response_at(&events.items[0], 5 - side));
+		CHECK_GT(response_at(&events.items[1], side ? 6 : 1),
+			 response_at(&events.items[1], side ? 1 : 6));
+		/* Advancing time changes the trajectory, never its launch. */
+		struct neu_debris_events saved = events;
+		neu_debris_collect(&events, &damage, 39, p);
+		for (i = 0; i < 2; i++) {
+			CHECK_GT(events.items[i].age, saved.items[i].age);
+			CHECK_EQ(memcmp(events.items[i].response,
+					saved.items[i].response,
+					sizeof(events.items[i].response)),
+				 0);
+		}
+	}
+}
+
+NEU_TEST(packed_craters_keep_signed_coordinates_and_their_chain)
+{
+	struct neu_damage d = {};
+	const float p[NEU_PARAMS] = {};
+	s32 args[NEU_WORLD_ARGS];
+	const u32 last = NEU_MARKS - 1;
+	const u32 pit = NEU_ARG_PITS + 2 * last;
+	d.marks[0] = (struct neu_impact){
+		.at = { -1234, 2345, 0 }, .solid = 1, .face = 2, .strikes = 1
+	};
+	d.marks[last] = (struct neu_impact){
+		.at = { 0, 4567, -20123 }, .solid = 1, .face = 0, .strikes = 1
+	};
+	neu_practice_world_args(args, p, &d, 1);
+	CHECK_EQ(args[NEU_ARG_HEADS + 1], NEU_MARKS);
+	CHECK_EQ((s16)args[pit], -20123);
+	CHECK_EQ(args[pit] >> 16, 4567);
+	CHECK_EQ(args[pit + 1] & 63, 1);
+	CHECK_EQ((s16)args[NEU_ARG_PITS], -1234);
+	CHECK_EQ(args[NEU_ARG_PITS] >> 16, 2345);
+	CHECK_EQ(args[NEU_ARG_TORN], 0);
+}
+
+NEU_TEST(progressive_fracture_reaches_both_the_surface_and_each_launch)
+{
+	const float p[NEU_PARAMS] = {};
+	const struct neu_pose at[] = { { -620, -19300, 0 },
+				       { 620, -19300, 0 },
+				       { -13240, -7270, 90000 },
+				       { -13240, -6840, 90000 },
+				       { -2375, -5300, 0 } };
+	const s32 pitch[] = { 24600, 24600, -7500, 7500, -9000 };
+	struct neu_damage damage = {};
+	struct neu_debris_events events;
+	struct neu_impact hit;
+	struct neu_lens lens;
+	s32 args[NEU_WORLD_ARGS];
+	float first[4];
+	u32 i, index;
+
+	for (i = 0; i < ARRAY_SIZE(at); i++) {
+		neu_damage_miss(&hit, at[i], pitch[i], false, 0, i + 1);
+		neu_damage_apply(&damage, &hit);
+		if (i == 0) {
+			CHECK(neu_impact_lens(&lens, &hit));
+			neu_debris_collect(&events, &damage, 1, p);
+			CHECK_EQ(events.count, 1);
+			memcpy(first, events.items[0].response, sizeof(first));
+		}
+	}
+	neu_practice_world_args(args, p, &damage, 5);
+	index = neu_fixture_lens_base(lens.word) + (u32)__builtin_ctz(lens.bit);
+	CHECK((u32)args[NEU_ARG_TORN + index / 32] & BIT(index % 32));
+	CHECK_EQ(((const u8 *)(args + NEU_ARG_LENSES))[index],
+		 damage.openings[index]);
+	CHECK_EQ((u32)args[NEU_ARG_CASE_WEAR], damage.case_wear[0]);
+	CHECK(args[NEU_ARG_STRESS]);
+	neu_debris_collect(&events, &damage, 5, p);
+	CHECK_EQ(events.count, 3);
+	CHECK_EQ(piece_count(&events), 2 * NEU_LENS_PIECES + NEU_CHIP_PIECES);
+	CHECK_EQ(events.items[0].kind, NEU_DEBRIS_MONITOR);
+	CHECK_EQ(events.items[0].solid, 7.0F);
+	CHECK_GT(response_at(&events.items[0], 7),
+		 response_at(&events.items[0], 0));
+	CHECK_MEMEQ(events.items[1].response, first, sizeof(first));
+	CHECK_GE(events.items[2].detail, 8.0F);
+}
+
+NEU_TEST(turning_back_toward_debris_restores_the_same_fragment_ages)
+{
+	const struct neu_pose at = { -2375, -5300, 0 };
+	float p[NEU_PARAMS] = { [0] = -2.375F, [1] = -9.0F, [3] = 1, [13] = 1 };
+	struct neu_damage damage = {};
+	struct neu_debris_events events;
+	struct neu_impact hit;
+	u32 i;
+
+	neu_damage_miss(&hit, at, -9000, false, 0, 1);
+	for (i = 0; i < NEU_CASE_HITS; i++)
+		neu_damage_apply(&damage, &hit);
+	neu_debris_collect(&events, &damage, 1, p);
+	CHECK_EQ(piece_count(&events), 48);
+	p[3] = -1;
+	neu_debris_collect(&events, &damage, 10, p);
+	CHECK_EQ(events.count, 0);
+	CHECK_EQ(events.n_ranges, 0);
+	/* Looking back or straight down must keep parts within reach. */
+	p[3] = 1;
+	neu_debris_collect(&events, &damage, 31, p);
+	CHECK_EQ(piece_count(&events), 48);
+	CHECK_EQ(events.items[0].age, 0.5F);
+	p[3] = -1;
+	p[1] = -2.6F;
+	p[12] = -1;
+	p[13] = 0;
+	neu_debris_collect(&events, &damage, 61, p);
+	CHECK_EQ(piece_count(&events), 48);
+	CHECK_EQ(events.items[0].age, 1.0F);
 }
 
 NEU_TEST(turbine_ejects_parts_once_and_leaves_no_wall_decal)

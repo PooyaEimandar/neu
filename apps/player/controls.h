@@ -14,6 +14,16 @@
  */
 enum { PLAYER_METRICS_WINDOW = 1024 };
 
+/* Accumulate seconds spent on fallen fighters per simulation tick.
+ * Several ticks share one reading even when the browser rounds its clock. */
+struct player_physics_time {
+	double seconds;
+	u32 ticks;
+	double ms;
+};
+
+void player_physics_record(struct player_physics_time *time, double seconds);
+
 /* {} has seen nothing. */
 struct player_metrics {
 	/* Frames that reached the display. */
@@ -25,6 +35,7 @@ struct player_metrics {
 	double latency_ms;
 	double decode_ms;
 	double view_ms;
+	double physics_ms;
 
 	/* The rest belongs to controls.c. */
 	bool has_last_event;

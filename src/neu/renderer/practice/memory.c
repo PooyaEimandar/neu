@@ -209,6 +209,8 @@ void neu_recall_scene_init(struct neu_recall_scene *scene,
 	 * surface mask reject newly exposed pixels.
 	 */
 	if (!spatial) {
+		memcpy(scene->case_wear, damage->case_wear,
+		       sizeof(scene->case_wear));
 		memcpy(scene->screens, damage->screens, sizeof(scene->screens));
 		memcpy(scene->wrecks, damage->wrecks,
 		       damage->n_wrecks * sizeof(*scene->wrecks));
@@ -216,6 +218,7 @@ void neu_recall_scene_init(struct neu_recall_scene *scene,
 	}
 	memcpy(scene->blackouts, damage->blackouts, sizeof(scene->blackouts));
 	memcpy(scene->lamps, damage->lamps, sizeof(scene->lamps));
+	memcpy(scene->openings, damage->openings, sizeof(scene->openings));
 	memcpy(scene->lenses, damage->lenses, sizeof(scene->lenses));
 }
 
@@ -230,6 +233,8 @@ static bool recall_scene_equal(const struct neu_recall_scene *a,
 	    memcmp(a->screens, b->screens, sizeof(a->screens)) ||
 	    memcmp(a->blackouts, b->blackouts, sizeof(a->blackouts)) ||
 	    memcmp(a->lamps, b->lamps, sizeof(a->lamps)) ||
+	    memcmp(a->case_wear, b->case_wear, sizeof(a->case_wear)) ||
+	    memcmp(a->openings, b->openings, sizeof(a->openings)) ||
 	    memcmp(a->lenses, b->lenses, sizeof(a->lenses)))
 		return false;
 	for (i = 0; i < a->n_wrecks; i++) {
@@ -628,8 +633,11 @@ static bool touch_cases(struct sweep *sweep, const struct neu_recall_scene *a,
 
 	for (w = 0; w < NEU_WALL_WORDS && !strips; w++)
 		strips = a->lamps[w] != 0 || b->lamps[w] != 0;
-	for (changed = a->cargo ^ b->cargo; changed != 0;
-	     changed &= changed - 1) {
+	changed = a->cargo ^ b->cargo;
+	for (w = 0; w < NEU_CASES; w++)
+		if (a->case_wear[w] != b->case_wear[w])
+			changed |= BIT(w);
+	for (; changed != 0; changed &= changed - 1) {
 		if (!neu_region_case(&region, __ffs(changed), strips))
 			return false;
 		sweep_touch(sweep, &region);
@@ -692,7 +700,8 @@ static bool touch_lamps(struct sweep *sweep, const struct neu_recall_scene *a,
 		}
 	}
 	for (i = 0; i < NEU_LENS_BYTES; i++) {
-		if (a->lenses[i] != b->lenses[i] &&
+		if ((a->lenses[i] != b->lenses[i] ||
+		     a->openings[i] != b->openings[i]) &&
 		    (!neu_region_lens_lamp(&w, &slot, i) ||
 		     !touch_lamp(sweep, w, slot)))
 			return false;

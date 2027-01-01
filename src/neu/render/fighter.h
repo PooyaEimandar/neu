@@ -66,6 +66,12 @@ struct neu_fighter_motion {
 void neu_fighters_hit(struct neu_fighter_motion *motion, struct neu_pose old,
 		      const struct neu_arena *shot);
 /*
+ * The same in a match on this machine alone, where later shots take the fighter
+ * further apart, joint by joint.
+ */
+void neu_fighters_hit_solid(struct neu_fighter_motion *motion,
+			    struct neu_pose old, const struct neu_arena *shot);
+/*
  * Test every robot before applying one impulse, independent of slot order.
  * Whether @ray struck one of the @nr that have fallen.
  */

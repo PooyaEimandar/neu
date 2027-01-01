@@ -17,6 +17,7 @@
 #include "neu/render/params.h"
 #include "neu/renderer/inspect.h"
 #include "neu/renderer/upscale.h"
+#include "neu/renderer/viewmodel/events.h"
 #include "neu/renderer/viewmodel/marks.h"
 #include "neu/renderer/viewmodel/materials.h"
 #include "neu/renderer/viewmodel/shadows.h"
@@ -494,7 +495,7 @@ void neu_viewmodel_bind_trace(const struct neu_viewmodel *vm,
 
 /* The rest is for viewmodel.c alone. Defined in viewmodel/debris.c. */
 
-void neu_debris_draw(const struct neu_viewmodel *vm, neu_draw_t draw,
+void neu_debris_draw(struct neu_viewmodel *vm, neu_draw_t draw,
 		     const struct neu_damage *damage, u64 tick,
 		     const float p[NEU_PARAMS]);
 

@@ -21,6 +21,7 @@ NEU_EMBEDDED(caster_neuc)
 NEU_EMBEDDED(frontline_neur)
 NEU_EMBEDDED(frontline_neut)
 NEU_EMBEDDED(gait_neuw)
+NEU_EMBEDDED(ragdoll_neuj)
 NEU_EMBEDDED(gear_light_neuh)
 NEU_EMBEDDED(gear_response_neug)
 /* The lossless packages of the material arrays, for neu_materials_raw() only. */

@@ -211,3 +211,18 @@ inline Surface boxSurface(BoxFace f,Hit h,float3 x,float3 band,float aa) {
         coat(s,float3(2.45f,2.12f,1.86f),1-smoothstep(-.002f,.002f,bayNumberDistance(float2(f.u,f.y-1.52f),x.z>0)));
     return s;
 }
+
+// Dents pull the pressed seams apart near the most heavily loaded corners.
+// All six cargo cases are 1.12 m high.
+inline float caseFinish(float3 pos,float4 box,uint wear,float aa) {
+    if(wear==0u)return 1.f;
+    float2 mid=(box.xy+box.zw)*.5f;
+    uint node=(pos.x>mid.x?1u:0u)+(pos.z>mid.y?2u:0u)+(pos.y>.56f?4u:0u);
+    float load=float((wear>>(4u*node))&15u)/15.f;
+    float2 rim=min(pos.xz-box.xy,box.zw-pos.xz);
+    float3 d=max(float3(rim.x,rim.y,min(pos.y,1.12f-pos.y)),float3(0.f));
+    float seam=min(max(d.x,d.y),min(max(d.x,d.z),max(d.y,d.z)));
+    float reach=1.f-smoothstep(.16f,.36f+.29f*load,length(d));
+    float split=abs(seam-.061f+.004f*sin(dot(pos,float3(87.f,107.f,91.f))));
+    return 1.f-load*reach*(.28f+.66f*(1.f-smoothstep(.003f,.003f+.012f*load+aa,split)));
+}

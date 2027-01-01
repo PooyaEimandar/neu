@@ -72,7 +72,7 @@ static void step(struct neu_squad *squad, struct neu_fighter_motion *poses)
 		if (round->eliminated_by[i] != NEU_NOBODY) {
 			neu_round_view(&view, round, round->eliminated_by[i],
 				       i);
-			neu_fighters_hit(&poses[i], old[i].pose, &view);
+			neu_fighters_hit_solid(&poses[i], old[i].pose, &view);
 		} else if (!round->players[i].alive) {
 			neu_fighters_settle_with_cover(&poses[i], round->open,
 						       round->damage.broken);
@@ -200,6 +200,59 @@ static void check_picture(const struct neu_renderer *r)
 		CHECK_LT(shades[i], PIXELS / 2);
 }
 
+/* Keep each damaged face in view, including the second diffuser opening
+ * and the disjoint groups of LCD fragments. */
+static void draw_fractures(struct neu_renderer *r)
+{
+	const struct neu_pose origin[] = { { -3450, -5300, 0 },
+					   { -620, -19300, 0 },
+					   { -13240, -7270, 90000 } };
+	const s32 pitch[] = { -9000, 24600, 0 };
+	const u32 count[] = { NEU_CASE_HITS, 2, 3 };
+	struct neu_squad *squad __free(free) = neu_alloc(sizeof(*squad));
+	struct neu_round *round = &squad->round;
+	struct neu_fighter_motion poses[NEU_FIGHTERS] = {};
+	struct neu_team_view view = { .round = round, .poses = poses };
+	struct neu_err err;
+	u32 scene, i;
+
+	for (scene = 0; scene < ARRAY_SIZE(origin); scene++) {
+		struct neu_pose at = origin[scene];
+		neu_squad_init(squad, 9, NULL);
+		neu_renderer_reset_scene(r);
+		for (i = 1; i < NEU_FIGHTERS; i++)
+			round->players[i].alive = false;
+		round->players[0].pose = at;
+		round->players[0].pitch = pitch[scene];
+		if (scene == 2)
+			round->players[0].pose.x = -14400;
+		for (i = 0; i < count[scene]; i++) {
+			struct neu_impact hit;
+			if (scene == 0)
+				at.x += 450;
+			if (scene == 1 && i)
+				at.x = 620;
+			if (scene == 2)
+				at.z += 130;
+			neu_damage_miss(&hit, at, pitch[scene], false, 0,
+					i * 9 + 1);
+			neu_damage_apply(&round->damage, &hit);
+			round->tick = hit.tick + 5;
+			CHECK_OK(neu_renderer_render_team_queued(
+					 NULL, r, &view, NULL, NULL, &err),
+				 &err);
+		}
+		if (scene == 0)
+			CHECK_EQ(round->damage.broken, 1);
+		if (scene == 1)
+			CHECK(round->damage.marks[0].lamp &&
+			      round->damage.splinters[0].section);
+		if (scene == 2)
+			CHECK_EQ(round->damage.marks[0].strikes, 3);
+		check_picture(r);
+	}
+}
+
 /* All modes, one after the other as in a session. */
 static void draw_tier(enum neu_tier tier)
 {
@@ -221,6 +274,8 @@ static void draw_tier(enum neu_tier tier)
 	for (mode = 0; mode < 3; mode++) {
 		CHECK_OK(neu_renderer_use_volume(&r, mode == 1, &err), &err);
 		neu_renderer_use_networks(&r, mode != 2);
+		if (tier == NEU_TIER_MINIMUM)
+			draw_fractures(&r);
 		/* Buffers that take turns may begin the other way around. */
 		play(&r, SEED, FRAMES);
 		CHECK_LT(play(&r, SEED, FRAMES), NEU_FIGHTERS);

@@ -86,11 +86,15 @@ void main() {
     bool chip=!dust && id>=3 && (breach || id<(electric?19:glass?32:steel?10:29));
     if(age>(flash?(electric?7.0:2.0):(breach?39.0:23.0)*(b*.46+.54)))return;
     float phi=6.283185*c;
-    vec3 v=(side*cos(phi)+up*sin(phi))*(.7+3.1*b)+normal*(.37+1.74*a);
-    if((steel || electric) && !chip && !dust)v*=1.38;
+    vec3 radial=side*cos(phi)+up*sin(phi);
+    vec3 path=origin-source.xyz;
+    vec3 incoming=path/max(length(path),.0001);
+    vec3 v=impactVelocity(incoming,normal,radial,a,b);
+    if(chip || dust)v*=(steel || glass) ? .79 : .60;
     if(breach)v.y+=2.23;
-    vec3 center=origin+(electric?.047:0.0)*normal;
-    if(!flash)center+=dust?v*t*.28+vec3(0,.33*t,0):v*t-vec3(0,4.905*t*t,0);
+    vec3 center=origin+(electric?.047:0.)*normal;
+    if(dust)center+=v*(.057*(1.-exp(-t*6.)))+vec3(0,.33*t,0);
+    else if(!flash)center+=v*t-vec3(0,4.905*t*t,0);
     if(breach && chip)center+=vec3((a-.5)*.61,b*.36,(c-.5)*.75);
     float floorY=deckHeight(center.xz)+.004;
     if(chip && center.y<floorY){
@@ -102,17 +106,19 @@ void main() {
     vec3 eye=eyeDir(center-camera,p[0].zw,p[3].xy);
     if(eye.z<.08 || center.y<=deckHeight(center.xz) || occluded(camera,center-camera))return;
     vec2 size=flash?vec2(.105):dust?vec2((.043+.32*t)*(breach?3.4:1.0)):
-        chip?vec2(.004+.011*c,.002+.006*b)*(breach?1.65:1.0):vec2(.032,.0024);
-    if(electric && !dust && !chip){
-        if(flash)size=vec2(.26,.19);
+        vec2(.004+.011*c,.002+.006*b)*(breach?1.65:1.0);
+    if(!flash && !dust && !chip) {
         vec3 dir=eyeDir(v-vec3(0,9.81*t,0),p[0].zw,p[3].xy);
-        vec2 tangent=dir.xy-eye.xy*(dir.z/eye.z);
-        eye.xy+=rotate2(uv*size,atan(tangent.y,tangent.x));
-    }else eye.xy+=rotate2(uv*size,phi+t*(16.0*a-8.0));
+        eye.xy+=sparkOffset(uv,eye,dir,age,c);
+    } else {
+        if(electric && flash)size=vec2(.26,.19);
+        eye.xy+=rotate2(uv*size,phi+t*(16.*a-8.));
+    }
     rangeToEye=length(eye);
     gl_Position=projectEye(eye,p[9].y);
-    style=vec3(flash?1.0:dust?0.0:chip?(glass?6.0:5.0):3.0,
-        flash?(electric?8.0:4.0)*exp(-2.0*age):dust?(breach?.68:.25)*exp(-4.0*t):chip?.89:1.72*exp(-.23*age),b);
+    style=vec3(flash?8.:dust?12.:chip?(glass?6.:5.):11.,
+        flash?(steel?5.4:2.4)*exp(-1.65*age):dust?(breach?.68:.32)*exp(-4.*t):
+        chip?.89:(steel?4.6:1.5)*exp(-.20*age),b);
     if(electric && !dust && !chip) {
         style.x=flash?9.0:10.0;
         style.y=flash?10.0*exp(-age*1.26)+3.7*exp(-abs(age-4.0)*1.75):(2.6+2.25*c)*exp(-.18*age);

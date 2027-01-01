@@ -25,6 +25,9 @@ enum {
 #define UP neu_vec3_up
 #define DT NEU_COLLAPSE_DT
 
+/* A fall that nothing has disturbed for so many ticks stays as it is. */
+enum { SETTLED = 120 };
+
 /* The sine and the cosine of an angle. */
 struct turn {
 	float sin;
@@ -730,6 +733,26 @@ static void fall(float4 *restrict p, float4 *restrict last, float damping)
 	}
 }
 
+void neu_collapse_make_solid(struct neu_collapse *body)
+{
+	BUG_ON(body->age != 0 || body->solid);
+	neu_ragdoll_init(&body->ragdoll, body);
+	body->solid = true;
+}
+
+/* What a tick is for solid pieces. They decide themselves when they sleep. */
+static void step_solid(struct neu_collapse *body, bool open, u8 broken)
+{
+	body->gate = open;
+	body->broken = broken;
+	neu_ragdoll_step(&body->ragdoll, open, broken);
+	if (neu_ragdoll_asleep(&body->ragdoll) && body->age >= SETTLED &&
+	    body->impact_age >= SETTLED)
+		return;
+	body->age = sat_add_u16(body->age, 1);
+	body->impact_age = sat_add_u16(body->impact_age, 1);
+}
+
 void neu_collapse_step(struct neu_collapse *body, bool open)
 {
 	neu_collapse_step_with_cover(body, open, body->broken);
@@ -753,6 +776,10 @@ void neu_collapse_step_with_cover(struct neu_collapse *body, bool open,
 	u32 pass;
 	u32 i;
 
+	if (body->solid) {
+		step_solid(body, open, broken);
+		return;
+	}
 	if (body->broken != broken || body->gate != open) {
 		/*
 		 * What it leaned on is gone, or a gate has closed on it. Wake
@@ -762,7 +789,7 @@ void neu_collapse_step_with_cover(struct neu_collapse *body, bool open,
 		body->gate = open;
 		body->age = min_t(u16, body->age, 64);
 	}
-	if (body->age >= 120 && body->impact_age >= 120)
+	if (body->age >= SETTLED && body->impact_age >= SETTLED)
 		return;
 	body->age = sat_add_u16(body->age, 1);
 	body->impact_age = sat_add_u16(body->impact_age, 1);
@@ -813,8 +840,18 @@ void neu_collapse_bounds(float out[4], const struct neu_collapse *body)
 	float near = z;
 	float right = x;
 	float far = z;
+	float lo[3];
+	float hi[3];
 	u32 i;
 
+	if (body->solid) {
+		neu_ragdoll_bounds(lo, hi, &body->ragdoll);
+		out[0] = lo[0];
+		out[1] = lo[2];
+		out[2] = hi[0];
+		out[3] = hi[2];
+		return;
+	}
 	if (body->has_loose) {
 		left = fminf(x, limb.x - 0.85F);
 		near = fminf(z, limb.z - 0.85F);
@@ -841,6 +878,10 @@ void neu_collapse_render_bounds(float lo[3], float hi[3],
 	float bounds[4];
 	u32 i;
 
+	if (body->solid) {
+		neu_ragdoll_bounds(lo, hi, &body->ragdoll);
+		return;
+	}
 	neu_collapse_bounds(bounds, body);
 	for (i = 0; i < NEU_JOINTS; i++) {
 		bottom = fminf(bottom, body->p[i].y - 0.46F);
@@ -862,6 +903,8 @@ static struct neu_vec3 middle(struct neu_vec3 a, struct neu_vec3 b)
 
 struct neu_vec3 neu_collapse_root(const struct neu_collapse *body)
 {
+	if (body->solid)
+		return neu_ragdoll_middle(&body->ragdoll);
 	return middle(body->p[HIP], body->p[HIP + 1]);
 }
 
@@ -952,6 +995,10 @@ void neu_collapse_palette(struct neu_palette *out,
 	struct neu_matrix *parts = out->parts;
 	u32 i;
 
+	if (body->solid) {
+		neu_ragdoll_palette(out, &body->ragdoll);
+		return;
+	}
 	bone(&parts[0], hip, neu_vec3(0.0F, 0.98F, 0.0F), up, across);
 	bone(&parts[1], shoulder, neu_vec3(0.0F, 1.474F, 0.0F), up, right);
 	bone(&parts[2], p[HEAD], neu_vec3(0.0F, 1.755F, 0.0F),

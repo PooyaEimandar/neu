@@ -130,6 +130,19 @@ inline float3 lampBounce(float3 x,constant float4 *p){
 
 // Ray offsets approximate a raised channel and recessed lens in the surface
 // shader. Collision, shot placement and reprojection keep the supporting face.
+// A single puncture retains its precise offset. Once several sections have
+// separated, shade the nearest broken one, including on reflected rays.
+inline float tearCentre(uint code,float x,float L,bool multi) {
+    if(!multi)return clamp((float(code)-128.f)*.014f,.102f-L,L-.102f);
+    float best=3.f*L;
+    for(uint i=0u;i<8u;i++){
+        if((code&(1u<<i))==0u)continue;
+        float centre=(float(i)-3.5f)*(L-.102f)/3.5f;
+        if(abs(centre-x)<abs(best-x))best=centre;
+    }
+    return best;
+}
+
 inline void lampFinish(thread Surface &s,YardLamp lamp,float2 uv,float2 view,
                        float facing,float aa,float grit,bool failed,uint address,constant float4 *p,
                        bool glow=true) {
@@ -232,14 +245,15 @@ inline void lampFinish(thread Surface &s,YardLamp lamp,float2 uv,float2 view,
         uint packed=as_type<uint>(p[159+address/16][(address/4)%4]);
         uint code=(packed>>(8*(address%4)))&255u;
         if(code!=0){
-            float impact=clamp((float(code)-128.f)*.014f,.102f-L,L-.102f);
+            bool multi=(as_type<uint>(p[239+address/128][(address/32)%4])&(1u<<(address%32)))!=0u;
+            float impact=tearCentre(code,q.x,L,multi);
             float2 v=q-float2(impact,0);
             // A torn opening in the opal cover exposes the recessed LED rail.
             // Offset the rail independently as the eye moves past the hole.
-            float noise=hash21(float2(float(address),float(code)));
+            float noise=hash21(float2(float(address),impact));
             float wave=sin(v.y*132.f+17.f*noise)+.43f*sin(v.y*391.f-4.f*noise);
             wave+=.23f*sin(876.f*v.y+noise*31.f)*(1.f-smoothstep(.001f,.004f,aa));
-            float split=abs(v.x+.025f*wave)-(.18f+noise*.095f)+abs(v.y)*.64f;
+            float split=abs(v.x+.025f*wave)-(max(.18f,.16f*L)+noise*.095f)+abs(v.y)*.64f;
             float ridge=abs(q.y)-lens;
             float gap=max(max(split,ridge),.064f-cap);
             float edgeAA=max(.001f,aa);

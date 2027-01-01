@@ -47,6 +47,8 @@ struct neu_recall_scene {
 	u32 blackouts[NEU_LCD_WORDS];
 	u32 lamps[NEU_LAMP_WORDS];
 	u8 lenses[NEU_LENS_BYTES];
+	u8 openings[NEU_LENS_BYTES];
+	u32 case_wear[NEU_CASES];
 };
 
 void neu_recall_scene_init(struct neu_recall_scene *scene,

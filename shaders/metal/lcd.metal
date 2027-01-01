@@ -102,8 +102,19 @@ inline float3 panelReadout(float2 v,int channel,float pick,float clock,float aa,
 // that the host keeps for each monitor hit (struct neu_wreck). A monitor that is
 // broken without a record, as in the field capture, was hit in the middle.
 constant uint WRECK_HITS=8,WRECK_WORDS=5;
+// Bilinear interpolation on the same two rows of four as the impact graph.
+inline float panelStress(float2 q,uint state) {
+    float x=clamp(1.5f+q.x*(1.5f/.30369f),0.f,3.f);
+    float y=clamp(.5f+q.y/.54f,0.f,1.f);
+    uint a=2u*uint(x);
+    uint b=min(a+2u,6u);
+    float lower=mix(float((state>>a)&3u),float((state>>b)&3u),fract(x));
+    float upper=mix(float((state>>(a+8u))&3u),float((state>>(b+8u))&3u),fract(x));
+    return mix(lower,upper,y)/3.f;
+}
+
 struct Wreck {
-    uint hits;
+    uint hits,stress;
     float tick,seed;
     float2 at[WRECK_HITS];
 };
@@ -118,6 +129,7 @@ inline Wreck panelWreck(uint word,uint column,constant float4 *p) {
         if((head&2047u)!=key)continue;
         w.hits=(head>>11)&15u;
         w.tick=float(head>>16);
+        w.stress=(as_type<uint>(p[245+i/8][(i/2)%4])>>(16*(i%2)))&65535u;
         for(uint k=0;k<WRECK_HITS;k++)
             w.at[k]=float2(as_type<char2>(ushort(record[1+k/2]>>(16*(k%2)))))*.0025f;
         break;
@@ -131,9 +143,10 @@ inline Wreck panelWreck(uint word,uint column,constant float4 *p) {
 inline float wreckGap(float2 q,thread const Wreck &w) {
     float gap=1,hits=float(w.hits);
     if(w.hits<2)return gap;
+    float stress=panelStress(q,w.stress);
     for(uint i=0;i<w.hits;i++){
         float2 d=q-w.at[i];
-        float reach=.019f+.0085f*hits+.0115f*(hits-1.f-float(i));
+        float reach=.019f+.044f*stress+.0085f*hits+.0115f*(hits-1.f-float(i));
         float r=length(d);
         if(r>1.5f*reach){
             gap=min(gap,r-1.45f*reach);
@@ -280,7 +293,7 @@ struct GlassFault {
     float dead,leak,grain,glint,cover;
     float3 fault;
 };
-inline GlassFault crackField(float2 q,float2 hit,float pick,float aa) {
+inline GlassFault crackField(float2 q,float2 hit,float pick,float aa,float stress) {
     float2 delta=q-hit;
     float r=length(delta), theta=atan2(delta.y,delta.x);
     // Straight runs joined by small kinks, partial concentric fractures
@@ -292,7 +305,7 @@ inline GlassFault crackField(float2 q,float2 hit,float pick,float aa) {
     float rand=hash21(float2(sector,pick));
     float wobble=abs(fract(r*21+rand)-.5f)*.08f+abs(fract(r*58+rand)-.5f)*.037f;
     float line=(fract(spokes)-.18f-.64f*rand+wobble+sin(r*42+rand*92)*.071f)*r*.419f;
-    float strength=1-smoothstep(.05f+rand*.35f,.12f+rand*.46f,r);
+    float strength=1-smoothstep(.05f+rand*.35f,.12f+rand*.46f,r/(.68f+1.32f*stress));
     float branch=abs(line-(r-.036f-rand*.07f)*(.2f+rand*.5f));
     float arc=log(max(r,.003f))*3.6f+.22f*abs(fract(spokes+.21f)-.5f)+.19f*sin(theta*7);
     float scratch=grid(arc)*r*.27f;
@@ -319,7 +332,8 @@ inline GlassFault crackField(float2 q,float2 hit,float pick,float aa) {
 // The glass that is left in a wrecked monitor. Its later hits crack it too,
 // each in the cell of glass nearest to it, and a broken edge catches light.
 inline GlassFault wreckGlass(float2 q,thread const Wreck &w,float gap,float aa) {
-    GlassFault f=crackField(q,w.at[0],w.seed,aa);
+    float stress=panelStress(q,w.stress);
+    GlassFault f=crackField(q,w.at[0],w.seed,aa,stress);
     if(w.hits<2)return f;
     uint near=0;
     float best=1e9f;
@@ -328,7 +342,7 @@ inline GlassFault wreckGlass(float2 q,thread const Wreck &w,float gap,float aa) 
         if(r<best){best=r;near=i;}
     }
     if(near>0){
-        GlassFault own=crackField(q,w.at[near],fract(w.seed+.382f*float(near)),aa);
+        GlassFault own=crackField(q,w.at[near],fract(w.seed+.382f*float(near)),aa,stress);
         f.glint=max(f.glint,own.glint);
         f.grain=own.grain;
     }

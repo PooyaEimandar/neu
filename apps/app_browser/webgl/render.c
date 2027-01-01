@@ -77,8 +77,8 @@ enum {
 static struct {
 	GLuint room, gear, vao, instances;
 	GLint camera, rotors, shadows, neural, radiance, room_layer, pass,
-		unlit, banks, overhead, lenses, screens, blackouts, wrecks,
-		readout;
+		unlit, banks, overhead, lenses, torn, stress, case_wear,
+		screens, blackouts, wrecks, readout;
 	GLint scars, codes, mirrored, rig_light, solid_count, linear_output,
 		traced;
 	GLint pose, bones, weapon, gear_layer, gear_menu, gear_banks;
@@ -120,6 +120,10 @@ static int shader(GLuint program, GLenum kind, struct neu_bytes source,
 		const struct neu_bytes particles =
 			neu_embedded_particles_glsl();
 		const struct neu_bytes surface = neu_embedded_surface_glsl();
+		const GLchar *fire =
+			kind == GL_VERTEX_SHADER ?
+				"#define FIRE_PASS 1\n#define FIRE_VERTEX 1\n" :
+				"#define FIRE_PASS 1\n";
 		/* Keep the ordinary shader available on drivers that cannot
 		 * compile the decoder. The version directive must come first. */
 		const GLchar *line = memchr(text, '\n', source.len);
@@ -129,7 +133,7 @@ static int shader(GLuint program, GLenum kind, struct neu_bytes source,
 			light		      ? "#define LIGHT_PASS 1\n" :
 			variant == DEPTH_PASS ? "#define DEPTH_PASS 1\n" :
 			variant == LENS_MAP   ? "#define LENS_MAP 1\n" :
-			variant == FIRE	      ? "#define FIRE_PASS 1\n" :
+			variant == FIRE	      ? fire :
 			lit		      ? "" :
 						"#define RADIANCE 1\n",
 			"precision highp float;\nprecision highp int;\n",
@@ -147,9 +151,7 @@ static int shader(GLuint program, GLenum kind, struct neu_bytes source,
 			variant == MESH && kind == GL_FRAGMENT_SHADER ?
 				(GLint)mesh.len :
 				0,
-			variant == FIRE && kind == GL_FRAGMENT_SHADER ?
-				(GLint)particles.len :
-				0,
+			variant == FIRE ? (GLint)particles.len : 0,
 			length - first,
 			!lit && kind == GL_FRAGMENT_SHADER ?
 				(GLint)surface.len :
@@ -1479,7 +1481,7 @@ static int effects_open(struct neu_err *err)
 		      neu_embedded_debris_frag(), MESH, err);
 	if (ret)
 		return ret;
-	effect_buffer(&debris, 3, NEU_DEBRIS_MAX);
+	effect_buffer(&debris, 4, NEU_DEBRIS_MAX);
 	mesh_samplers(debris.program);
 	particle_samplers(debris.program);
 	debris.exposure = glGetUniformLocation(debris.program, "exposure");
@@ -1510,6 +1512,24 @@ static void upload_debris(const struct neu_debris_events *events)
 				events->items);
 	}
 }
+
+static void draw_debris_ranges(const struct neu_debris_events *events,
+			       bool shadow)
+{
+	u32 first;
+	u32 count;
+	u32 i;
+
+	for (i = 0; i < events->n_ranges; i++) {
+		const struct neu_debris_range *range = &events->ranges[i];
+
+		neu_debris_vertices(range, shadow, &first, &count);
+		glDrawArraysInstanced(GL_TRIANGLES, (GLint)first,
+				      (GLsizei)count,
+				      (GLsizei)range->instances);
+	}
+}
+
 /* Composite the reflections and flying parts at the same resolution
  * as the actors. They must not be accumulated into room history. */
 static void draw_debris(const struct neu_arena *game, bool radiance,
@@ -1521,7 +1541,6 @@ static void draw_debris(const struct neu_arena *game, bool radiance,
 	if (!events.count)
 		return;
 	upload_debris(&events);
-	const GLsizei count = (GLsizei)events.count;
 	glUseProgram(debris.program);
 	glBindVertexArray(debris.vao);
 	glUniform4fv(debris.pose, 15, scene.team.params);
@@ -1531,14 +1550,12 @@ static void draw_debris(const struct neu_arena *game, bool radiance,
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 	glUniform1i(debris.mirrored, 1);
-	glDrawArraysInstanced(GL_TRIANGLES, NEU_CASE_PIECES * 6,
-			      NEU_CASE_PIECES * 36, count);
+	draw_debris_ranges(&events, false);
 	glUniform1i(debris.mirrored, 0);
 	glDepthMask(GL_FALSE);
-	glDrawArraysInstanced(GL_TRIANGLES, 0, NEU_CASE_PIECES * 6, count);
+	draw_debris_ranges(&events, true);
 	glDepthMask(GL_TRUE);
-	glDrawArraysInstanced(GL_TRIANGLES, NEU_CASE_PIECES * 6,
-			      NEU_CASE_PIECES * 36, count);
+	draw_debris_ranges(&events, false);
 	glDisable(GL_BLEND);
 }
 
@@ -1691,6 +1708,9 @@ int gl_arena_open(struct neu_extent size, bool *radiance, struct neu_err *err)
 	scene.unlit = glGetUniformLocation(scene.room, "unlit");
 	scene.banks = glGetUniformLocation(scene.room, "banks");
 	scene.overhead = glGetUniformLocation(scene.room, "overhead");
+	scene.torn = glGetUniformLocation(scene.room, "torn");
+	scene.stress = glGetUniformLocation(scene.room, "stress");
+	scene.case_wear = glGetUniformLocation(scene.room, "caseWear");
 	scene.lenses = glGetUniformLocation(scene.room, "lenses");
 	scene.screens = glGetUniformLocation(scene.room, "screens");
 	scene.blackouts = glGetUniformLocation(scene.room, "blackouts");
@@ -1895,6 +1915,12 @@ void gl_arena_draw(const struct player_session *s)
 	glUniform4uiv(scene.unlit, NEU_SOLID_OUTER + 1, game->damage.lamps);
 	glUniform4uiv(scene.banks, 1, game->damage.lamps + NEU_WALL_WORDS);
 	glUniform1ui(scene.overhead, game->damage.lamps[NEU_WALL_WORDS + 4]);
+	glUniform4uiv(scene.torn, (NEU_ARG_STRESS - NEU_ARG_TORN) / 4,
+		      (const GLuint *)(args + NEU_ARG_TORN));
+	glUniform4uiv(scene.stress, NEU_MONITORS / 8,
+		      (const GLuint *)(args + NEU_ARG_STRESS));
+	glUniform4uiv(scene.case_wear, (NEU_WORLD_ARGS - NEU_ARG_CASE_WEAR) / 4,
+		      (const GLuint *)(args + NEU_ARG_CASE_WEAR));
 	glUniform4iv(scene.lenses, NEU_LENS_BYTES / 16, args + NEU_ARG_LENSES);
 	glUniform2uiv(scene.screens, NEU_LCD_WORDS / 2, game->damage.screens);
 	glUniform2uiv(scene.blackouts, NEU_LCD_WORDS / 2,

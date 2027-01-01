@@ -267,7 +267,7 @@ inline bool instrumentOpen(Chart s,uint face,float2 q,int column,constant float4
     return wreckGap(q,panelWreck(word,uint(column),p))<0;
 }
 
-// The host bins fixed-surface strikes by block. The three packed words
+// The host bins fixed-surface strikes by block. The two packed words
 // are two coordinates plus the next index, face, radius, depth and material.
 inline uint pitHead(uint id,uint face,constant float4 *p){
     if(face>=4 || (id<32 && id!=3))return 0;
@@ -280,11 +280,13 @@ inline void excavate(thread BayLight &l,thread Hit &h,float3 x,float3 d,uint fac
     float2 uv=face<2?x.zy:x.xy;
     float best=0;
     while(next!=0){
-        uint at=(next-1)*3;
-        uint word=as_type<uint>(data[at+2]);
+        uint at=(next-1)*2;
+        uint word=as_type<uint>(data[at+1]);
         next=word&63;
         if(((word>>6)&3)!=face)continue;
-        float2 q=uv-float2(data[at],data[at+1]);
+        uint coords=as_type<uint>(data[at]);
+        float2 q=uv-.001f*float2(int((coords&65535u)^32768u)-32768,
+                                 int((coords>>16)^32768u)-32768);
         float radius=float((word>>8)&255)*.001f;
         if(dot(q,q)>=radius*radius)continue;
         bool steel=(word>>24)!=0;

@@ -225,6 +225,11 @@ static bool damage_scalars_equal(const struct neu_damage *a,
 {
 	return a->broken == b->broken && a->n_wrecks == b->n_wrecks &&
 	       memcmp(a->dents, b->dents, sizeof(a->dents)) == 0 &&
+	       memcmp(a->case_wear, b->case_wear, sizeof(a->case_wear)) == 0 &&
+	       memcmp(a->lens_wear, b->lens_wear, sizeof(a->lens_wear)) == 0 &&
+	       memcmp(a->openings, b->openings, sizeof(a->openings)) == 0 &&
+	       memcmp(a->panels, b->panels, sizeof(a->panels)) == 0 &&
+	       memcmp(a->splinters, b->splinters, sizeof(a->splinters)) == 0 &&
 	       memcmp(a->screens, b->screens, sizeof(a->screens)) == 0 &&
 	       memcmp(a->blackouts, b->blackouts, sizeof(a->blackouts)) == 0 &&
 	       memcmp(a->lamps, b->lamps, sizeof(a->lamps)) == 0 &&
@@ -262,12 +267,53 @@ bool neu_damage_equal(const struct neu_damage *a, const struct neu_damage *b)
 	return true;
 }
 
+/* Inference runs once at impact. The graph sees the prior wear, including
+ * neighbours. Quantise after accumulating, never heal a damaged bond. */
+static void flex(struct neu_release *out, u32 *wear, enum neu_structure shape,
+		 const struct neu_impact *hit,
+		 float impulse[NEU_FRACTURE_NODES])
+{
+	float normal[3];
+	float length2 = 0.0F;
+	float along = 0.0F;
+	float response[NEU_FRACTURE_NODES];
+	float force;
+	u32 next = 0;
+	u32 i;
+
+	neu_impact_normal(normal, hit);
+	for (i = 0; i < 3; i++) {
+		const float d = (float)hit->eye[i] - (float)hit->at[i];
+		length2 += d * d;
+		along += d * normal[i];
+	}
+	force = 0.45F +
+		0.55F * clamp(along / sqrtf(fmaxf(length2, 1.0F)), 0.0F, 1.0F);
+	for (i = 0; i < NEU_FRACTURE_NODES; i++)
+		impulse[i] *= force;
+	neu_fracture_predict(response, impulse, shape, *wear);
+	for (i = 0; i < NEU_FRACTURE_NODES; i++) {
+		const u32 old = (*wear >> (4 * i)) & 15U;
+		const u32 added =
+			(u32)roundf((float)(15 - old) * response[i] * 0.68F);
+
+		next |= (old + added) << (4 * i);
+		out->energy[i] = (u8)roundf(255.0F * response[i]);
+	}
+	*wear = next;
+}
+
 static void break_lamp(struct neu_damage *damage, struct neu_impact *hit,
-		       const struct neu_lens *lens)
+		       const struct neu_lens *lens, struct neu_release *release)
 {
 	u32 *lamps = &damage->lamps[lens->word];
-	u8 *slot = &damage->lenses[neu_fixture_lens_base(lens->word) +
-				   __ffs(lens->bit)];
+	const u32 index = neu_fixture_lens_base(lens->word) + __ffs(lens->bit);
+	u8 *slot = &damage->lenses[index];
+	const float node = neu_lens_node(lens);
+	float impulse[NEU_FRACTURE_NODES];
+	const u8 old = damage->openings[index];
+	u8 openings = old | (u8)BIT((u32)roundf(node));
+	u32 i;
 
 	hit->lamp = true;
 	hit->shattered = *slot == 0;
@@ -275,6 +321,19 @@ static void break_lamp(struct neu_damage *damage, struct neu_impact *hit,
 	if (hit->shattered)
 		*slot = lens->offset;
 	*lamps |= lens->bit;
+
+	if (old == UINT8_MAX)
+		return;
+	for (i = 0; i < NEU_FRACTURE_NODES; i++)
+		impulse[i] = fmaxf(0.0F, 1.0F - fabsf((float)i - node));
+	flex(release, &damage->lens_wear[index], NEU_FRAME_LAMP, hit, impulse);
+	/* The direct hit punctures the diffuser. Other sections can tear
+	 * after accumulated strain, without releasing the same clip twice. */
+	for (i = 0; i < NEU_FRACTURE_NODES; i++)
+		if (((damage->lens_wear[index] >> (4 * i)) & 15U) >= 13)
+			openings |= (u8)BIT(i);
+	damage->openings[index] = openings;
+	release->section = openings & ~old;
 }
 
 /*
@@ -282,10 +341,13 @@ static void break_lamp(struct neu_damage *damage, struct neu_impact *hit,
  * Every hit breaks more, where it lands.
  */
 static void wreck_monitor(struct neu_damage *damage, struct neu_impact *hit,
-			  u16 key)
+			  u16 key, struct neu_release *release)
 {
 	const u32 n = min_t(u32, damage->n_wrecks, NEU_MONITORS);
 	struct neu_wreck *wreck;
+	float impulse[NEU_FRACTURE_NODES];
+	float col;
+	float row;
 	float u;
 	float x;
 	float y;
@@ -312,12 +374,21 @@ static void wreck_monitor(struct neu_damage *damage, struct neu_impact *hit,
 	y = (float)hit->at[1] - (float)SCREEN_Y;
 	wreck->at[wreck->hits][0] = sat_s8(roundf(x / NEU_WRECK_STEP));
 	wreck->at[wreck->hits][1] = sat_s8(roundf(y / NEU_WRECK_STEP));
+	/* The active half-width is 0.28 of a column. Text facing does not
+	 * change the physical row or column of a fracture. */
+	col = clamp(1.5F + 1.5F * x * COLUMNS_PER_MM_F / 0.28F, 0.0F, 3.0F);
+	row = clamp(0.5F + y / 540.0F, 0.0F, 1.0F);
+	for (i = 0; i < NEU_FRACTURE_NODES; i++)
+		impulse[i] = fmaxf(0.0F, 1.0F - fabsf(col - (float)(i % 4))) *
+			     (i < 4 ? 1.0F - row : row);
+	release->section = (u8)((u32)roundf(col) + (row >= 0.5F ? 4 : 0));
+	flex(release, &wreck->wear, NEU_FRAME_LCD, hit, impulse);
 	wreck->hits++;
 	hit->strikes = wreck->hits;
 }
 
 static void break_screen(struct neu_damage *damage, struct neu_impact *hit,
-			 struct neu_bit screen)
+			 struct neu_bit screen, struct neu_release *release)
 {
 	u32 *cracked = &damage->screens[screen.word];
 	u32 *dark = &damage->blackouts[screen.word];
@@ -328,7 +399,8 @@ static void break_screen(struct neu_damage *damage, struct neu_impact *hit,
 	hit->arc = (*cracked & ~*dark & screen.bit) != 0;
 	*dark |= *cracked & screen.bit;
 	*cracked |= screen.bit;
-	wreck_monitor(damage, hit, (u16)(screen.word * 32 + __ffs(screen.bit)));
+	wreck_monitor(damage, hit, (u16)(screen.word * 32 + __ffs(screen.bit)),
+		      release);
 }
 
 /* Whether @hit lands in the crater that @mark left. */
@@ -402,6 +474,21 @@ static bool dent_case(struct neu_damage *damage, struct neu_impact *hit)
 
 	if (damage->dents[i] >= NEU_CASE_HITS)
 		return false;
+	const struct neu_box b = neu_battle_blocks[hit->solid];
+	const float x = clamp((float)(hit->at[0] - b.x0) / (float)(b.x1 - b.x0),
+			      0.0F, 1.0F);
+	const float z = clamp((float)(hit->at[2] - b.z0) / (float)(b.z1 - b.z0),
+			      0.0F, 1.0F);
+	const float y =
+		clamp((float)hit->at[1] / (float)neu_battle_top(hit->solid),
+		      0.0F, 1.0F);
+	float impulse[NEU_FRACTURE_NODES];
+	u32 k;
+	for (k = 0; k < NEU_FRACTURE_NODES; k++)
+		impulse[k] = (k & 1 ? x : 1.0F - x) * (k & 2 ? z : 1.0F - z) *
+			     (k & 4 ? y : 1.0F - y);
+	flex(&damage->panels[i], &damage->case_wear[i], NEU_FRAME_CASE, hit,
+	     impulse);
 	damage->dents[i]++;
 	if (damage->dents[i] == NEU_CASE_HITS) {
 		damage->broken |= (u8)BIT(i);
@@ -451,6 +538,7 @@ static void strike_rotor(struct neu_damage *damage, struct neu_impact *hit)
 void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
 {
 	struct neu_impact mark = *hit;
+	struct neu_release release = {};
 	struct neu_bit screen;
 	struct neu_lens lens;
 
@@ -469,9 +557,9 @@ void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
 		if (!dent_case(damage, &mark))
 			return;
 	} else if (neu_impact_lens(&lens, &mark)) {
-		break_lamp(damage, &mark, &lens);
+		break_lamp(damage, &mark, &lens, &release);
 	} else if (neu_impact_lcd(&screen, &mark)) {
-		break_screen(damage, &mark, screen);
+		break_screen(damage, &mark, screen, &release);
 	} else if (neu_impact_rotor(&mark)) {
 		strike_rotor(damage, &mark);
 	} else if (mark.face < 4 && mark.solid <= NEU_SOLID_OUTER) {
@@ -480,6 +568,9 @@ void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
 	memmove(&damage->marks[1], &damage->marks[0],
 		(NEU_MARKS - 1) * sizeof(damage->marks[0]));
 	damage->marks[0] = mark;
+	memmove(&damage->splinters[1], &damage->splinters[0],
+		(NEU_MARKS - 1) * sizeof(damage->splinters[0]));
+	damage->splinters[0] = release;
 }
 
 /*

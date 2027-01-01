@@ -26,13 +26,28 @@ inline float3 debrisRotate(float3 v,float3 angle){
 }
 vertex DebrisOut debrisVertex(uint vid [[vertex_id]],constant float4 *p [[buffer(1)]],
                               constant float4 *events [[buffer(3)]],uint instance [[instance_id]]){
-    constant float4 *event=events+3*instance;
+    constant float4 *event=events+4*instance;
     bool loose=event[2].x>0,monitor=event[2].x==2,rotor=event[2].x>=3;
     constexpr float2 quad[]={{-1,-1},{1,-1},{-1,1},{-1,1},{1,-1},{1,1}};
     constexpr uint contacts=CASE_PIECES*6;
     bool shadow=vid<contacts;
     uint k=shadow?vid/6:(vid-contacts)/36;
+    bool lamp=loose && !monitor && !rotor;
+    bool chip=lamp && event[2].z>=8.f;
+    float node=chip?event[2].z-8.f:event[2].z;
+    uint section=0u;
     uint id=uint(event[1].w);
+    if(lamp){
+        if(chip)k+=12u;
+        section=chip?uint(node):k==0?uint(node+.5f):(k-1u)%8u;
+    }
+    if(monitor){
+        // Distinct shards sample the hit cell and its horizontal and vertical neighbours.
+        k+=uint(event[2].z);
+        uint side=id%4u;
+        uint adjacent=(side==3u || (side>0u && k%2u==0u))?id-1u:id+1u;
+        section=k%3u==0u?id:k%3u==1u?adjacent:(id^4u);
+    }
     float4 bounds=yardBoxes[id];
     float height=yardTops[id];
     float2 mid=(bounds.xy+bounds.zw)*.5f;
@@ -67,8 +82,9 @@ vertex DebrisOut debrisVertex(uint vid [[vertex_id]],constant float4 *p [[buffer
         // Thin diffuser splinters, bent clips and the two snapped end pieces.
         float3 normal=event[1].xyz;
         float3 tangent=0;
-        tangent[uint(event[2].y)]=event[2].z;
-        center=hit+normal*(.046f+.019f*c)+tangent*((b-.5f)*.135f);
+        tangent[uint(event[2].y)]=1.f;
+        float shift=lamp?(float(section)-node)*.024f+(b-.5f)*.017f:(b-.5f)*.135f;
+        center=hit+normal*(.046f+.019f*c)+tangent*shift;
         halfBox=k<2?float3(.047f+.032f*a,.0035f,.023f):
             float3(.007f+.026f*a,.0014f+.001f*c,.003f+.012f*b);
         tilt=1.57f*(1.f-abs(normal.y));
@@ -78,6 +94,8 @@ vertex DebrisOut debrisVertex(uint vid [[vertex_id]],constant float4 *p [[buffer
             // Sheets and slivers of dark glass, torn white diffuser and
             // chips of circuit board, from all over the hole.
             center+=tangent*((b-.5f)*.11f)+float3(0,(a-.5f)*.17f,0);
+            center+=tangent*((float(section%4u)-float(id%4u))*.048f)
+                   +float3(0,(float(section/4u)-float(id/4u))*.073f,0);
             halfBox=k<4?float3(.022f+.036f*a,.0017f,.014f+.024f*c):
                 float3(.005f+.024f*a*a,.0012f+.001f*c,.003f+.014f*b);
             base=k%6==1?float3(.03f,.115f,.06f):k%6==3?float3(.50f,.55f,.58f):float3(.045f,.055f,.072f);
@@ -113,17 +131,29 @@ vertex DebrisOut debrisVertex(uint vid [[vertex_id]],constant float4 *p [[buffer
         halfBox=float3(.032f+.065f*b,.012f,.019f+.038f*c);
         base=k%4==0?float3(.48f,.18f,.01f):float3(.23f,.251f,.26f);
     }
-    // One strip remains attached to a bent clip for half a second.
+    // The eight responses are in the same order as fracture.c. Read the
+    // nearest corner, diffuser section or LCD cell before moving any of the pieces.
+    float energy=.5f;
+    if(!rotor){
+        if(!loose)section=(center.x>mid.x?1u:0u)+(center.z>mid.y?2u:0u)+(center.y>=height*.5f?4u:0u);
+        uint pairCode=uint(event[3][section/2u]);
+        energy=float((pairCode>>((section&1u)*8u))&255u)/255.f;
+        // The loaded side releases first. Keep the delay short enough
+        // that a player can move through the opening immediately.
+        t=max(0.f,t-(loose?.065f:.115f)*(1.f-min(1.f,energy*1.6f)));
+    }
+    // One strip remains attached until the bent clip gives way.
     // Compute the release pose at the same tick for every observer, then
     // integrate its free fall from there, like the other fragments.
-    bool strip=loose && !monitor && !rotor && k==0;
+    bool strip=lamp && k==0;
     float3 hinge=0;
     if(strip){
         float3 outward=event[1].xyz;
         float3 along=0;
-        along[uint(event[2].y)]=event[2].z;
+        along[uint(event[2].y)]=event[2].z>3.5f?-1.f:1.f;
         bool upright=abs(along.y)>.5f;
-        float elapsed=min(t,.54f);
+        float release=.68f-.4f*energy;
+        float elapsed=min(t,release);
         float swing=1.37f*(1.f-cos(11.f*elapsed)*exp(-4.2f*elapsed));
         float3 horizontal=upright?outward:along;
         float angle=upright?1.56f-.68f*sin(8.f*elapsed)*exp(-1.7f*elapsed):swing;
@@ -136,12 +166,14 @@ vertex DebrisOut debrisVertex(uint vid [[vertex_id]],constant float4 *p [[buffer
         center=pivot+debrisRotate(float3(halfBox.x,0,0),hinge);
         if(!upright)center+=outward*.022f*sin(elapsed*5.f);
         base=float3(.38f,.49f,.54f);
-        t=max(0.f,t-.54f);
+        t=max(0.f,t-release);
     }
     float3 rest=center,turn=float3(tilt,0,yaw);
     float impulse=1.f/(.5f+distance(hit,center));
     float speed=(.18f+.61f*a)*impulse+(k>=32?1.67f:0);
     if(loose)speed=.12f+1.41f*c+1.54f*event[1].y;
+    if(!loose)speed=speed*(.55f+.9f*energy)+.68f*energy;
+    if(lamp || monitor)speed+=.82f*(energy-.5f);
     if(strip)speed=-.34f;
     float drop=max(.003f,center.y-halfBox.y-deckHeight(center.xz));
     float flight=(speed+sqrt(speed*speed+19.62f*drop))/9.81f;
@@ -151,17 +183,21 @@ vertex DebrisOut debrisVertex(uint vid [[vertex_id]],constant float4 *p [[buffer
     float rebound=max(0.f,after*(.61f+.43f*b-4.905f*after));
     float2 kick=(float2(a,c)-.5f)*1.63f-.17f*event[1].xz;
     float2 drift=kick*(.39f+.33f*impulse)*(k>=32?2.36f:1);
+    if(!loose)drift=drift*(.58f+energy)+(center.xz-mid)*(.14f+.28f*energy);
     float2 target=clamp(center.xz+drift,bounds.xy-.29f,bounds.zw+.29f);
     if(loose){
         float2 normal=event[1].xz;
         float2 spray=(float2(a,c)-.5f)*(k<2?.86f:2.26f);
+        if(lamp || monitor)spray*=.55f+.78f*energy;
         target=center.xz+spray+normal*(.25f+.92f*b-dot(spray,normal));
+        if(lamp || monitor)target+=normal*(.38f*(energy-.5f));
     }
     center.xz=mix(center.xz,target,u*(1.25f-.25f*u));
     float3 angle=float3(mix(tilt,(c-.5f)*.17f,settle)+(b-.5f)*2.89f*u*(1-u),
                         (a-.5f)*(.25f*settle+2.4f*u*(1-u)),
                         yaw+(b-.5f)*3.65f*u+rebound*3.8f);
     if(loose)angle+=float3(19.f*a,21.f*b,14.f*c)*u*(1.f-u);
+    if(!rotor)angle.y+=(a-.5f)*12.f*energy*u*(1.f-u);
     if(strip)angle=mix(hinge,float3(.04f,.07f,yaw+.83f),settle)+float3(4.f,.75f,4.f)*u*(1.f-u);
     // Project all three half axes on the ground normal so even an inclined
     // plate comes to rest on an edge, without sinking into the concrete.

@@ -8,7 +8,7 @@ build/release/bin/neu_bench net.session
 build/release/bin/neu_bench frame.frontline   # also frame.frontline-volume, frame.frontline-plain
 ```
 
-The other names are `memory.anchors`, `render.collapse`, `mesh.load` and `shader.text`, the shaders as the renderer compiles them. The `frame.*` names take `@medium`, `@low` or `@minimum` for the lower tiers. GPU benchmarks read the trained models from `local/arena`; a second argument replaces `local`. With a folder as the third argument they write every 60th frame there as a PPM file, or every n-th with a fourth. [`compare_backends.py`](webgpu.md#tests) uses that. `neu_bench_webgpu` is the same program on WebGPU. There the call does not wait for the GPU, so only `gpu_p50_ms` and `encode_p50_ms` mean something.
+The other names are `memory.anchors`, `render.collapse`, [`render.ragdoll`](#fallen-robots), [`render.fracture`](#breaking-scenery), `mesh.load` and `shader.text`, the shaders as the renderer compiles them. The `frame.*` names take `@medium`, `@low` or `@minimum` for the lower tiers. GPU benchmarks read the trained models from `local/arena`; a second argument replaces `local`. With a folder as the third argument they write every 60th frame there as a PPM file, or every n-th with a fourth. [`compare_backends.py`](webgpu.md#tests) uses that. `neu_bench_webgpu` is the same program on WebGPU. There the call does not wait for the GPU, so only `gpu_p50_ms` and `encode_p50_ms` mean something.
 
 A `frame.*` line gives medians over 600 frames, in milliseconds: `gpu_p50_ms` for the GPU (`gpu_p10_ms` is its tenth percentile), `call_p50_ms` for the whole render call, `cpu_p50_ms` for the call without the GPU's time, and `encode_p50_ms` for the CPU's work up to the commit. Its checksum covers every frame, so two builds with the same `check` drew the same pictures. Run the two builds in turn, at least five times, on an idle computer. On a busy one a run can land on the efficiency cores, where `encode_p50_ms` is three times as long with the same program.
 
@@ -20,6 +20,61 @@ GPU tests time single stages without a display: `volume_pass_times` (each Neural
 python3 tools/neu.py release neu_metal_tests volume_pass_times --ignored
 python3 tools/neu.py release neu_player_tests team_simulation_times volume_team_render_budget --ignored
 ```
+
+## Fallen robots
+
+Compare the live solver with the original four-pass reference. Each run covers the same 600 starting poses for 360 ticks, reversing the order every four falls. The default fires six shots starting at tick 60, at 20-tick intervals. The delayed test fires at ticks 150 and 270. Both runs target the same parts with the same offsets and impulses relative to their current positions.
+
+```sh
+build/release/bin/neu_bench render.ragdoll-compare --no-shots
+build/release/bin/neu_bench render.ragdoll-compare
+build/release/bin/neu_bench render.ragdoll-compare --delayed
+```
+
+Each tick has eight substeps. Each substep solves velocity and displacement separately, with four passes each. The solver groups consecutive contacts for the same pieces once per tick and reuses those groups for all 64 sweeps. It updates poses between substeps and computes the lowest corner on level ground directly from the box axes. Near ramps it still checks all eight corners. The live solver also skips friction for unloaded contacts, skips unchanged joint stops and handles flat ground with a simpler friction calculation.
+
+`steps` counts active ticks and `short` counts ticks using two passes. `scores` counts GNN evaluations and `skipped` counts verified zero-change contact updates. `total_ms` includes initialisation, shots and sleeping ticks. `check` and `full_check` cover final poses and surviving joints. `different_joints` counts falls whose final joint masks differ. Both four-pass comparisons fail on any shortened tick or difference in joint masks, pose checksums or active tick counts.
+
+These CPU times are from a paired release run with the optional GNN enabled on an Apple M2 Max, excluding rendering. Both columns include the shared solver optimisations.
+
+| Scenario | Reference | Live solver | Time saved | Different joint masks |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary falls | 3.67 s | 3.28 s | 10.7% | 0/600 |
+| Six rapid follow-up shots | 8.84 s | 7.69 s | 13.0% | 0/600 |
+| Two delayed follow-up shots | 7.88 s | 6.99 s | 11.3% | 0/600 |
+
+Use `render.ragdoll` or `render.ragdoll-plain` to run just the live solver or reference. `render.ragdoll-short` forces two passes even during impacts. `render.collapse` exercises the separate multiplayer fall.
+
+### Graph-guided contacts
+
+Configure with `-DNEU_RAGDOLL_GNN=ON` to use the [GNN](training.md#fallen-robot-physics) in local matches, including the browser. Multiplayer keeps its existing fall simulation. Both comparisons are available in a normal release build.
+
+```sh
+build/release/bin/neu_bench render.ragdoll-graph-compare --delayed
+build/release/bin/neu_bench render.ragdoll-approx-compare --delayed
+```
+
+After one second without impacts or nearby support changes, the graph can suggest checking for redundant work if no weakened joint remains attached. The solver still computes each contact impulse in order. When its change is exactly zero on all three axes, the solver can skip updating the two pieces' velocities and spins. Every contact is checked again on the next pass. A wrong prediction can only affect how much work the solver does.
+
+The solver now evaluates the graph only when two pieces touch and reuses its hint for up to eight ticks. Hits and nearby support changes clear the hint. On the delayed test, evaluations fell from 48,418 to 5,920. The solver skipped 2,543,037 redundant updates and all 600 final poses and joint masks matched the reference.
+
+To isolate the cost of the graph, a separate paired benchmark alternated the previous and current live solvers on the same falls. Median CPU time over three delayed-shot runs on the M2 Max fell from 7.461 s to 6.918 s with the graph enabled, a 7.3% reduction. With the graph disabled it fell from 7.439 s to 6.914 s. The shared physics changes account for the gain. The difference between the two current modes is within run-to-run variation, so the graph remains off by default.
+
+The approximate benchmark alone lets the graph shorten a tick to two passes. It shortened 25,152 ticks and changed the surviving joints in 58 of 600 falls. Small differences in how the parts land can change the leverage of the next hit. Returning to four passes on impact cannot undo the earlier drift.
+
+## Breaking scenery
+
+One [shared GNN](training.md#freight-cases-lamps-and-lcds) runs on the CPU when a hit damages a case, lamp or LCD. Each object retains four bits of wear per node after its impact marks expire. A release stores eight response bytes, so later impacts cannot redirect airborne pieces. Metal, Vulkan, WebGPU and WebGL2 read the same launch data for debris, shadows and reflections.
+
+`build/release/bin/neu_bench render.fracture` cycles through 524,288 predictions across the three shapes with varying prior wear. The median of five release runs on an Apple M2 Max was 142 ns per prediction. This measures inference only. Impact handling, packing and drawing cost extra.
+
+| Object | What breaks | Rendered pieces |
+| --- | --- | ---: |
+| Freight case | Earlier hits weaken corners and open seams. The fourth removes cover and releases the panels. | 48 |
+| Lamp | The first breach cuts power and releases a hanging strip. Direct hits and accumulated wear can tear other sections. | 12 initially, then 6 per hit that opens more sections |
+| LCD | Cracks spread across the glass on the first hit. The second blacks out the display and releases 12 shards. Hits three through eight each release six more. | 48 total |
+
+The counts exclude sparks and dust. Permanent damage follows the ordered impacts. The model influences the appearance of the damage and how pieces move. The existing hit counts and circuit rules determine collision and power, and the network protocol is unchanged.
 
 ## Frame pacing
 

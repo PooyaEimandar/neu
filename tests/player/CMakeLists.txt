@@ -7,6 +7,7 @@ set(neu_player_cases
   arena/aim_test.c
   arena/net_test.c
   arena/recording_test.c
+  arena/team_test.c
   presents_test.c
   scaling_test.c
 )

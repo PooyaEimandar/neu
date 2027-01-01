@@ -564,6 +564,7 @@ void player_session_play(struct player_session *s, bool active)
 		s->input.aim_down = s->hands.sights;
 	}
 	s->playing = active;
+	s->physics = (struct player_physics_time){};
 	s->next_draw = 0.0;
 	player_cursor_set(&s->cursor, active && !s->smoke);
 	/*
@@ -593,6 +594,7 @@ static void look_again(struct player_session *s)
 void player_session_reset(struct player_session *s)
 {
 	s->new_scene = true;
+	s->physics = (struct player_physics_time){};
 	s->bot = (struct neu_patrol){};
 	s->fighter = (struct neu_fighter_motion){};
 	s->walk = 0.0F;
@@ -833,11 +835,16 @@ static void step_practice(struct player_session *s, struct neu_command command)
 	};
 
 	neu_arena_step(game, commands);
-	if (game->result == NEU_WON_FIRST || game->result == NEU_DRAW)
-		neu_fighters_hit(&s->fighter, old, game);
-	else
+	if (game->result == NEU_WON_FIRST || game->result == NEU_DRAW) {
+		const double start = player_now();
+
+		neu_fighters_hit_solid(&s->fighter, old, game);
+		player_physics_record(&s->physics, player_now() - start);
+	} else {
 		neu_fighters_advance(&s->fighter, old, game,
 				     neu_patrol_tracking(&s->bot));
+		player_physics_record(&s->physics, 0.0);
+	}
 }
 
 /* Draw a fresh 30..180 seconds with a session-local xorshift32 stream. */
@@ -884,6 +891,7 @@ void player_session_tick(struct player_session *s, double t)
 			s->team.squad.round.gates = NEU_GATE_SWITCH;
 		player_team_step(&s->team, command, s->input.aim_down, &s->net,
 				 t);
+		player_physics_record(&s->physics, s->team.physics_seconds);
 		player_team_game(&s->game, &s->team);
 		if (s->team.camera_changed) {
 			camera = s->game.players[0];
@@ -917,10 +925,15 @@ void player_session_tick(struct player_session *s, double t)
 
 void player_session_finish_tick(struct player_session *s)
 {
-	if (s->has_team)
+	if (s->has_team) {
 		player_team_finish(&s->team);
-	else
+		player_physics_record(&s->physics, s->team.physics_seconds);
+	} else {
+		const double start = player_now();
+
 		neu_fighters_settle(&s->fighter, s->game.open);
+		player_physics_record(&s->physics, player_now() - start);
+	}
 	s->dirty = true;
 	s->next += PLAYER_STEP;
 }

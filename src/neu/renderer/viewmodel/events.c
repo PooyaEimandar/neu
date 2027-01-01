@@ -1,16 +1,68 @@
 #include "neu/renderer/viewmodel/events.h"
 #include "neu/base/num.h"
 #include "neu/renderer/viewmodel/marks.h"
+#include "neu/world/arena/battle.h"
 
-/* Whether a cover hinges toward the center of the lens, at either end. */
-static bool hinges_inward(const struct neu_damage *damage,
-			  const struct neu_impact *m)
+/* The second hit frees the big pieces. Each later hit frees a different
+ * part of the same sheet, even if every bullet landed in the same place. */
+static_assert(NEU_LENS_PIECES + (NEU_MONITOR_HITS - 2) * NEU_CHIP_PIECES ==
+		      NEU_CASE_PIECES,
+	      "one screen has one set of shards");
+
+/* An impact carries its launch profile through mark recycling. The camera
+ * and the reflection read the same bytes, even after more shots arrive. */
+static void launch(struct neu_debris_event *event,
+		   const struct neu_damage *damage, const struct neu_impact *m)
 {
-	struct neu_bit lamp;
+	const struct neu_release *r =
+		event->kind == NEU_DEBRIS_CASE ?
+			&damage->panels[m - damage->breaks] :
+			&damage->splinters[m - damage->marks];
+	struct neu_lens lens;
+	u32 i;
 
-	return neu_impact_lamp_bit(&lamp, m) &&
-	       damage->lenses[neu_fixture_lens_base(lamp.word) +
-			      __ffs(lamp.bit)] > 128;
+	for (i = 0; i < NEU_FRACTURE_NODES; i += 2)
+		event->response[i / 2] =
+			(float)((u32)r->energy[i] | (u32)r->energy[i + 1] << 8);
+	if (event->kind == NEU_DEBRIS_MONITOR)
+		event->solid = (float)r->section;
+	if (event->kind == NEU_DEBRIS_LAMP && neu_impact_lens(&lens, m)) {
+		event->detail = neu_lens_node(&lens);
+		if (!m->shattered) {
+			/* A neighbouring section can tear away from the shot. */
+			const u32 direct = (u32)roundf(event->detail);
+			const float node =
+				(float)((r->section & BIT(direct)) ?
+						direct :
+						__ffs((u32)r->section));
+			/* Use the same inset from the end caps as tearCentre. */
+			const float centre = (node - 3.5F) *
+					     (lens.half_length - 0.102F) / 3.5F;
+			event->at[(u32)event->axis] +=
+				centre - ((float)lens.offset - 128.0F) * 0.014F;
+			event->detail = node + 8.0F;
+		}
+	}
+}
+
+/* Project the widest view onto the floor. At eye depth d a visible point
+ * is at most .76 d to the side and at least h d forward. Reflections have
+ * the same footprint. Looking almost straight down or up, keep everything.
+ * Allow 3 m across a case plus a rail and shadow, or 2.5 m for flying glass. */
+static bool outside_view(const float p[NEU_PARAMS], float x, float z,
+			 enum neu_debris_kind kind)
+{
+	const float h = p[13] - 0.4275F * fabsf(p[12]);
+	const float forward = x * p[2] + z * p[3];
+	const float side = x * p[3] - z * p[2];
+	const float radius = kind == NEU_DEBRIS_CASE ? 4.5F : 2.5F;
+
+	if (h <= 0.0F)
+		return false;
+	if (forward < -radius)
+		return true;
+	return h * fabsf(side) - 0.76F * forward >
+	       radius * sqrtf(h * h + 0.76F * 0.76F);
 }
 
 static void add(struct neu_debris_events *events,
@@ -22,11 +74,12 @@ static void add(struct neu_debris_events *events,
 	const float y = (float)m->at[1] * 0.001F;
 	const float z = (float)m->at[2] * 0.001F;
 	const u64 age = sat_sub_u64(tick, m->tick);
-	const bool inward = kind == NEU_DEBRIS_LAMP && hinges_inward(damage, m);
 	const float d2 = powi_float(x - p[0], 2) + powi_float(z - p[1], 2);
 	struct neu_debris_event *event;
 
 	if (age > 100 && d2 > (kind == NEU_DEBRIS_CASE ? 324.0F : 64.0F))
+		return;
+	if (outside_view(p, x - p[0], z - p[1], kind))
 		return;
 	BUG_ON(events->count == NEU_DEBRIS_MAX);
 	event = &events->items[events->count++];
@@ -36,9 +89,38 @@ static void add(struct neu_debris_events *events,
 		.solid = (float)id,
 		.kind = (float)kind,
 		.axis = (float)axis,
-		.direction = inward ? -1.0F : 1.0F,
+		.detail = 1.0F,
 	};
 	neu_impact_normal(event->normal, m);
+	if (kind == NEU_DEBRIS_LAMP || kind == NEU_DEBRIS_CASE ||
+	    kind == NEU_DEBRIS_MONITOR)
+		launch(event, damage, m);
+	if (kind == NEU_DEBRIS_MONITOR)
+		event->detail =
+			m->strikes == 2 ?
+				0.0F :
+				(float)(NEU_LENS_PIECES +
+					(m->strikes - 3) * NEU_CHIP_PIECES);
+}
+
+/* Events arrive largest first. When a smaller kind appears, split off the
+ * shared prefix. A single kind still needs just one draw per pass. */
+static void finish_group(struct neu_debris_events *events, u32 pieces)
+{
+	struct neu_debris_range *last;
+
+	if (!events->count)
+		return;
+	if (events->n_ranges) {
+		last = &events->ranges[events->n_ranges - 1];
+		if (last->instances == events->count)
+			return;
+		last->first = pieces;
+		last->pieces -= pieces;
+	}
+	events->ranges[events->n_ranges++] =
+		(struct neu_debris_range){ .pieces = pieces,
+					   .instances = events->count };
 }
 
 void neu_debris_collect(struct neu_debris_events *events,
@@ -49,22 +131,38 @@ void neu_debris_collect(struct neu_debris_events *events,
 	size_t i;
 
 	events->count = 0;
+	events->n_ranges = 0;
 	for (i = 0; i < NEU_CASES; i++)
 		if (damage->breaks[i].shattered)
 			add(events, damage, tick, p, neu_damage_cases[i],
 			    &damage->breaks[i], NEU_DEBRIS_CASE, 0);
 	for (i = 0; i < NEU_MARKS; i++) {
 		m = &damage->marks[i];
-		if (m->lamp && m->shattered)
-			add(events, damage, tick, p, 0, m, NEU_DEBRIS_LAMP,
-			    neu_impact_lamp_axis(m));
-		else if (m->glass && m->strikes > 1)
-			add(events, damage, tick, p, 0, m, NEU_DEBRIS_MONITOR,
-			    m->face < 2 ? 2 : 0);
-		else if (m->shattered && neu_impact_rotor(m))
+		if (m->shattered && neu_impact_rotor(m))
 			add(events, damage, tick, p, m->solid, m,
 			    m->arc ? NEU_DEBRIS_MOTOR : NEU_DEBRIS_BLADE, 2);
 	}
+	finish_group(events, NEU_CASE_PIECES);
+	for (i = 0; i < NEU_MARKS; i++) {
+		m = &damage->marks[i];
+		if (m->lamp && m->shattered)
+			add(events, damage, tick, p, 0, m, NEU_DEBRIS_LAMP,
+			    neu_impact_lamp_axis(m));
+		else if (m->glass && m->strikes == 2)
+			add(events, damage, tick, p, 0, m, NEU_DEBRIS_MONITOR,
+			    m->face < 2 ? 2 : 0);
+	}
+	finish_group(events, NEU_LENS_PIECES);
+	for (i = 0; i < NEU_MARKS; i++) {
+		m = &damage->marks[i];
+		if (m->lamp && !m->shattered && damage->splinters[i].section)
+			add(events, damage, tick, p, 0, m, NEU_DEBRIS_LAMP,
+			    neu_impact_lamp_axis(m));
+		else if (m->glass && m->strikes > 2)
+			add(events, damage, tick, p, 0, m, NEU_DEBRIS_MONITOR,
+			    m->face < 2 ? 2 : 0);
+	}
+	finish_group(events, NEU_CHIP_PIECES);
 }
 
 /*

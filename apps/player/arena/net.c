@@ -485,7 +485,8 @@ static u64 eat_impact(u64 hash, const struct neu_impact *hit)
 		   1);
 }
 
-/* The hash of everything a round's damage holds, for the match log. */
+/* Match logs track the damage events and gameplay state. Local visual
+ * predictions can use different trained weights on each client. */
 static u64 digest(const struct neu_damage *damage)
 {
 	u64 hash = 0xcbf29ce484222325;

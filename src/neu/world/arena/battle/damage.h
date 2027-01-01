@@ -11,6 +11,7 @@
 #include "neu/base/num.h"
 #include "neu/core/wire.h"
 #include "neu/world/pose.h"
+#include "neu/world/arena/battle/damage/fracture.h"
 
 /*
  * What neu_impact.solid names: 0 to 41 are the blocks of
@@ -143,12 +144,21 @@ struct neu_bit {
 struct neu_lens {
 	u32 word;
 	u32 bit;
+	/* Metres from the centre to either end of this fitting. */
+	float half_length;
 	/*
 	 * Steps of 14 mm on the raised diffuser from 128 in its middle, so with
 	 * a sign for both ends. Never 0, which is an intact lens.
 	 */
 	u8 offset;
 };
+
+/* Node coordinate along a diffuser, including the end clips. */
+static inline float neu_lens_node(const struct neu_lens *lens)
+{
+	float offset = ((float)lens->offset - 128.0F) * 0.014F;
+	return clamp(3.5F + 3.5F * offset / lens->half_length, 0.0F, 7.0F);
+}
 
 /* The crater of a hit, if it left one. Structural cover remains solid. */
 bool neu_impact_cavity(struct neu_cavity *out, const struct neu_impact *hit);
@@ -189,6 +199,8 @@ struct neu_wreck {
 	 * centre of the glass. Zero past them.
 	 */
 	s8 at[NEU_MONITOR_HITS][2];
+	/* Four bits per node, starting at the lower left. */
+	u32 wear;
 };
 
 static inline bool neu_wreck_equal(const struct neu_wreck *a,
@@ -200,7 +212,8 @@ static inline bool neu_wreck_equal(const struct neu_wreck *a,
 		if (a->at[i][0] != b->at[i][0] || a->at[i][1] != b->at[i][1])
 			return false;
 	}
-	return a->key == b->key && a->tick == b->tick && a->hits == b->hits;
+	return a->key == b->key && a->tick == b->tick && a->hits == b->hits &&
+	       a->wear == b->wear;
 }
 
 /* Each side of the casing shows the same two rotors. Both retain the
@@ -214,12 +227,26 @@ struct neu_rotor {
 	bool stalled;
 };
 
+/* Immutable launch conditions. A later shot cannot redirect airborne glass. */
+struct neu_release {
+	u8 energy[NEU_FRACTURE_NODES];
+	/* Newly opened diffuser sections, or the nearest LCD cell. */
+	u8 section;
+};
+
 /* {} is an undamaged map. */
 struct neu_damage {
 	/* The cases that are gone, by neu_damage_case_bit(). */
 	u8 broken;
 	/* Hits on each case. */
 	u8 dents[NEU_CASES];
+	/* Cosmetic state, derived locally from the same ordered impacts.
+	 * Gameplay still uses only the hit counts and circuit masks. */
+	u32 case_wear[NEU_CASES];
+	u32 lens_wear[NEU_LENS_BYTES];
+	u8 openings[NEU_LENS_BYTES];
+	struct neu_release panels[NEU_CASES];
+	struct neu_release splinters[NEU_MARKS];
 	struct neu_rotor rotors[NEU_TURBINES];
 	/* The monitors hit so far, in the order they were first hit. */
 	u8 n_wrecks;

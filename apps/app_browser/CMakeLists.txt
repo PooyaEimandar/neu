@@ -109,6 +109,7 @@ add_custom_target(app_browser
     "-DNEU_DAWN_RELEASE=${NEU_DAWN_RELEASE}"
     "-DNEU_BROWSER_MODELS=${NEU_BROWSER_MODELS}"
     -DNEU_BUILD_BROWSER=ON
+    "-DNEU_RAGDOLL_GNN=${NEU_RAGDOLL_GNN}"
     "-DNEU_VERSION=${NEU_VERSION}"
     "-DNEU_WGSL_TABLE=${PROJECT_BINARY_DIR}/webgpu/shaders_table.c"
     # The GPUs of all browsers read these. ASTC is for Apple's and phones'.

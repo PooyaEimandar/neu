@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "app.h"
 #include "neu/base/num.h"
 #include "neu/base/text.h"
 #include "neu/renderer/practice.h"
@@ -27,6 +28,8 @@ struct tick {
 	 * on this tick fell, or NULL.
 	 */
 	const struct neu_frame *frame;
+	/* The match runs on this machine, for this player alone. */
+	bool alone;
 };
 
 void player_team_init(struct player_team *team, u32 seed,
@@ -108,9 +111,14 @@ void player_team_show(struct player_team *team, const struct neu_frame *frame)
 static void settle(struct player_team *team, u32 id)
 {
 	const struct neu_round *round = &team->squad.round;
+	double start;
 
+	if (!team->poses[id].has_fall)
+		return;
+	start = player_now();
 	neu_fighters_settle_with_cover(&team->poses[id], round->open,
 				       round->damage.broken);
+	team->physics_seconds += player_now() - start;
 }
 
 void player_team_finish(struct player_team *team)
@@ -118,6 +126,7 @@ void player_team_finish(struct player_team *team)
 	u32 i;
 
 	team->extra_ticks = sat_add_u16(team->extra_ticks, 1);
+	team->physics_seconds = 0.0;
 	for (i = 0; i < NEU_FIGHTERS; i++)
 		settle(team, i);
 }
@@ -125,8 +134,12 @@ void player_team_finish(struct player_team *team)
 static bool hit_fallen(void *ctx, const struct neu_shot_ray *ray)
 {
 	struct player_team *team = ctx;
+	const double start = player_now();
+	const bool hit =
+		neu_fighters_hit_fallen(team->poses, NEU_FIGHTERS, ray);
 
-	return neu_fighters_hit_fallen(team->poses, NEU_FIGHTERS, ray);
+	team->physics_seconds += player_now() - start;
+	return hit;
 }
 
 /* Run the tick where the match runs. False once a round here is over. */
@@ -207,6 +220,7 @@ static void eliminate(struct player_team *team, const struct tick *tick, u32 by,
 	struct neu_pose from = tick->old[victim].pose;
 	const struct neu_fall *fall;
 	struct neu_arena shot;
+	double start;
 
 	neu_round_view(&shot, round, by, victim);
 	/*
@@ -223,7 +237,13 @@ static void eliminate(struct player_team *team, const struct tick *tick, u32 by,
 		shot.stance[1] = fall->stance;
 		from = fall->old;
 	}
-	neu_fighters_hit(&team->poses[victim], from, &shot);
+	/* Players of one match would not see the same joints break. */
+	start = player_now();
+	if (tick->alone)
+		neu_fighters_hit_solid(&team->poses[victim], from, &shot);
+	else
+		neu_fighters_hit(&team->poses[victim], from, &shot);
+	team->physics_seconds += player_now() - start;
 	if (by == 0) {
 		team->has_last_hit = true;
 		team->last_hit.tick = round->tick;
@@ -258,7 +278,9 @@ void player_team_step(struct player_team *team, struct neu_command command,
 	u16 down;
 	u32 i;
 
+	team->physics_seconds = 0.0;
 	memcpy(tick.old, round->players, sizeof(tick.old));
+	tick.alone = !player_net_shared(net);
 	if (!simulate(team, &tick, command, aiming, net, now))
 		return;
 	tick.tracking[0] = aiming && round->players[0].weapon.reload == 0;

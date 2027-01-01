@@ -18,6 +18,7 @@ flat in highp uint broken, firstLens;
 flat in highp uvec3 panel;
 uniform highp uvec4 banks;
 uniform highp ivec4 lenses[43], wrecks[60];
+uniform highp uvec4 torn[6], stress[6], caseWear[2];
 uniform highp uvec2 screens[28], blackouts[28];
 uniform ivec2 readout; // current tick, number of damaged LCDs
 out vec4 color;
@@ -334,6 +335,45 @@ vec3 turbine(vec2 q,vec2 slope,float aa,int index,vec3 casing,
 }
 
 // Local diffuser coordinates and slot, in the same order as wall_lens().
+// A single puncture retains its precise offset. Once several sections have
+// separated, shade the nearest broken one, including on reflected rays.
+float tearCentre(uint code,float x,float L,bool multi) {
+    if(!multi)return clamp((float(code)-128.0)*.014,.102-L,L-.102);
+    float best=3.0*L;
+    for(uint i=0u;i<8u;i++){
+        if((code&(1u<<i))==0u)continue;
+        float centre=(float(i)-3.5)*(L-.102)/3.5;
+        if(abs(centre-x)<abs(best-x))best=centre;
+    }
+    return best;
+}
+
+// Bilinear interpolation on the same two rows of four as the impact graph.
+float panelStress(vec2 q,uint state) {
+    float x=clamp(1.5+q.x*(1.5/.30369),0.0,3.0);
+    float y=clamp(.5+q.y/.54,0.0,1.0);
+    uint a=2u*uint(x);
+    uint b=min(a+2u,6u);
+    float lower=mix(float((state>>a)&3u),float((state>>b)&3u),fract(x));
+    float upper=mix(float((state>>(a+8u))&3u),float((state>>(b+8u))&3u),fract(x));
+    return mix(lower,upper,y)/3.0;
+}
+
+// Dents pull the pressed seams apart near the most heavily loaded corners.
+// All six cargo cases are 1.12 m high.
+float caseFinish(vec3 pos,vec4 box,uint wear,float aa) {
+    if(wear==0u)return 1.0;
+    vec2 mid=(box.xy+box.zw)*.5;
+    uint node=(pos.x>mid.x?1u:0u)+(pos.z>mid.y?2u:0u)+(pos.y>.56?4u:0u);
+    float load=float((wear>>(4u*node))&15u)/15.0;
+    vec2 rim=min(pos.xz-box.xy,box.zw-pos.xz);
+    vec3 d=max(vec3(rim.x,rim.y,min(pos.y,1.12-pos.y)),vec3(0.0));
+    float seam=min(max(d.x,d.y),min(max(d.x,d.z),max(d.y,d.z)));
+    float reach=1.0-smoothstep(.16,.36+.29*load,length(d));
+    float split=abs(seam-.061+.004*sin(dot(pos,vec3(87.0,107.0,91.0))));
+    return 1.0-load*reach*(.28+.66*(1.0-smoothstep(.003,.003+.012*load+aa,split)));
+}
+
 struct Strip {
     vec2 q;
     vec2 extent;
@@ -370,7 +410,9 @@ float puncture(Strip strip, uint first) {
     uint i=first+strip.slot;
     uint offset=(uint(lenses[i/16u][(i/4u)%4u])>>(8u*(i%4u)))&255u;
     if(offset==0u) return 0.0;
-    vec2 q=strip.q-vec2((float(offset)-128.0)*.014,0);
+    bool multi=(torn[i/128u][(i/32u)%4u]&(1u<<(i%32u)))!=0u;
+    vec2 q=strip.q-vec2(tearCentre(offset,strip.q.x,strip.extent.x,multi),0);
+    if(multi)q.x=max(0.,abs(q.x)-strip.extent.x*.14);
     return 1.0-smoothstep(.018,.035,length(q));
 }
 
@@ -441,19 +483,66 @@ float noiseAt(vec2 q) {
     return fract((a.x+a.y)*a.z);
 }
 
+// The same nine-sided opening as wreckGap in lcd.metal. Most fragments
+// are outside the reach of this hit and need no polygon evaluation.
+float glassEdge(vec2 d,float r,float angle,float reach,float pick) {
+    if(r>1.5*reach)return r-1.45*reach;
+    float phase=fract(pick*7.);
+    vec2 corner=floor((angle*.159155+.5+phase)*9.)+vec2(0,1);
+    vec2 turn=(corner/9.-.5-phase)*6.283185;
+    vec2 ends=reach*(.5+.95*vec2(noiseAt(vec2(mod(corner.x,9.),pick)),
+                                 noiseAt(vec2(mod(corner.y,9.),pick))));
+    vec2 a=ends.x*vec2(cos(turn.x),sin(turn.x));
+    vec2 side=ends.y*vec2(cos(turn.y),sin(turn.y))-a;
+    return dot(d-a,normalize(vec2(side.y,-side.x)));
+}
+
+// A thin torn diffuser in front of the two boards. The recess is 52 mm
+// deep, so the visible tracks shift behind the hole as the player moves.
+vec3 behindGlass(vec2 q,vec2 slope,float gap,float seed,int hits,float aa) {
+    float fray=.5+.5*sin(q.x*173.+2.3*sin(q.y*131.)+seed*40.);
+    float film=(.007+.017*fray)*clamp((7.5-float(hits))*.2,0.,1.);
+    if(-gap<film)return vec3(.066,.081,.093)*(.48+.52*fray);
+    vec2 b=q+slope*.052;
+    vec2 logic=b+vec2(.09,.015),supply=b-vec2(.172,-.045);
+    vec3 plate=vec3(.022,.027,.033);
+    if(all(lessThan(abs(logic),vec2(.152,.178)))) {
+        vec2 at=abs(fract(logic/.061)-.5)*.061;
+        float kind=noiseAt(floor(logic/.061)+3.7);
+        vec2 size=vec2(.011,.009)+vec2(.013,.014)*fract(kind*vec2(7,13));
+        float part=max(at.x-size.x,at.y-size.y);
+        float trace=1.-smoothstep(.1,.24,abs(fract(logic.y*58.)-.5));
+        plate=vec3(.004,.019,.01)+vec3(.005,.01,.005)*trace*(1.-smoothstep(.0014,.005,aa));
+        if(kind>.38 && part<.0032)plate=part>0.?vec3(.067,.074,.078):vec3(.003);
+    } else if(all(lessThan(abs(supply),vec2(.084,.142)))) {
+        float r=length((fract(supply/.049)-.5)*.049);
+        plate=r<.0145?vec3(.06,.074,.08):vec3(.034,.012,.004);
+    }
+    return plate*smoothstep(0.,.024,-gap);
+}
+
 // The glass is measured in metres in the physical face orientation, even
 // on the two faces whose readouts are mirrored. Signed hits use 2.5 mm steps.
-vec3 damagedGlass(vec3 rgb, vec2 q, int record, int hits, float aa) {
+vec3 damagedGlass(vec3 rgb, vec2 q, vec2 slope, int record, int hits, float aa) {
     float grit=noiseAt(floor(q*920.0));
-    float seed=noiseAt(vec2(panel.z,record));
-    float crack=0.0, gap=1.0;
+    uint key=wreckWord(record)&2047u;
+    float seed=noiseAt(vec2(key/32u,key%64u));
+    int index=record/5;
+    uint state=stress[index/8][(index/2)%4]>>uint(16*(index%2));
+    float strain=panelStress(q,state);
+    float crack=0.0, gap=1.0, nearest=1.e9, localCrack=0.;
     for(int i=0;i<hits;i++) {
         int pair=int(wreckWord(record+1+i/2))>>(16*(i%2));
         vec2 at=vec2((pair<<24)>>24,(pair<<16)>>24)*.0025;
         vec2 d=q-at;
         float r=length(d);
         float a=atan(d.y,d.x+.000001);
-        // As in lcd.metal, vary the reach and direction of each fracture.
+        float radius=.019+.044*strain+.0085*float(hits)+.0115*float(hits-1-i);
+        if(hits>1)gap=min(gap,glassEdge(d,r,a,radius,seed+.618*float(i)));
+        // Keep the first fracture and the closest subsequent one. Repeated
+        // hits in one place should not pile up eight copies of the glint.
+        if(r>=nearest)continue;
+        nearest=r;
         float pick=fract(seed+.382*float(i));
         float spoke=a*2.387324+pick*6.0;
         float k=noiseAt(vec2(floor(spoke),pick));
@@ -465,10 +554,11 @@ vec3 damagedGlass(vec3 rgb, vec2 q, int record, int hits, float aa) {
         float glint=1.0-smoothstep(.00005,.00043+aa,min(abs(ray),branch+.0014*k));
         glint=max(glint,(1.0-smoothstep(.0001,.00037+aa,scratch))*
                   (1.0-smoothstep(.038,.04+.185*k,r)));
-        glint*=1.0-smoothstep(.05+.35*k,.12+.46*k,r);
-        crack=max(crack,glint*(.044+.19*k+.18*grit));
-        float radius=.019+.0085*float(hits)+.0115*float(hits-1-i);
-        gap=min(gap,r-radius*(1.0+.21*sin(5.0*a+pick)+.13*sin(11.0*a-pick)));
+        glint*=1.0-smoothstep(.05+.35*k,.12+.46*k,r/(.68+1.32*strain));
+        // The crushed centre traps light even before any glass falls out.
+        if(hits==1)glint*=smoothstep(.018,.035,r+.005*grit);
+        localCrack=glint*(.044+.19*k+.18*grit);
+        if(i==0)crack=localCrack;
         if(hits==1) {
             // Failed driver columns and a pool of leaking liquid crystal.
             vec2 band=floor(d*vec2(660,810));
@@ -481,12 +571,21 @@ vec3 damagedGlass(vec3 rgb, vec2 q, int record, int hits, float aa) {
             rgb*=smoothstep(ink,ink+.017,r+.009*grit);
         }
     }
-    vec3 chip=vec3(.59,.8,.91)*max(crack,(.1+.34*grit*grit)*
+    if(hits>5){
+        vec2 lip=vec2(.30435,.27)-abs(q);
+        float along=(lip.x<lip.y?q.y:q.x+1.)*21.+seed*9.;
+        float tooth=(1.-abs(fract(along)*2.-1.))*noiseAt(vec2(floor(along),seed));
+        float left=float(8-hits);
+        gap=min(gap,.002+.024*left+(.034+.022*left)*tooth-min(lip.x,lip.y));
+    }
+    vec3 inside=vec3(0.);
+    if(gap<aa)inside=behindGlass(q,slope,gap,seed,hits,aa);
+    vec3 chip=vec3(.59,.8,.91)*max(max(crack,localCrack),(.1+.34*grit*grit)*
                     (1.0-smoothstep(.0006,.0026+aa,abs(gap))));
-    return mix(vec3(.001,.002,.003),rgb+chip,smoothstep(-aa,aa,gap));
+    return mix(inside,rgb+chip,smoothstep(-aa,aa,gap));
 }
 
-vec3 monitor(vec2 q, int column, float facing, float aa) {
+vec3 monitor(vec2 q, vec2 slope, int column, float facing, float aa) {
     int row=int(panel.z);
     uint bit=1u<<uint(column%32);
     bool brokenGlass=(screens[row][column/32]&bit)!=0u;
@@ -505,7 +604,7 @@ vec3 monitor(vec2 q, int column, float facing, float aa) {
     }
     vec3 glass=vec3(.004,.006,.009)*(.5+pow(1.0-facing,4.0));
     vec3 rgb=dark ? glass : picture(q,column,tick,facing);
-    return hits==0 ? rgb : damagedGlass(rgb,q,record,hits,aa);
+    return hits==0 ? rgb : damagedGlass(rgb,q,slope,record,hits,aa);
 }
 
 // The fan housing and coolant bank occupy separate rows of Machines.
@@ -545,6 +644,11 @@ void main() {
     bool side=abs(normal.x)>.5;
     bool top=abs(normal.y)>.5;
     bool cargo=block==2 || block==3 || (block>=36 && block<=39);
+    float seamTint=1.;
+    if(cargo){
+        int i=block<4?block-2:block-34;
+        seamTint=caseFinish(point,bounds,caseWear[i/4][i%4],clamp(dist*.0007,.0003,.024));
+    }
     bool gate=block==42;
     vec2 axis=side ? bounds.yw : bounds.xz;
     float span=axis.y-axis.x;
@@ -590,7 +694,8 @@ void main() {
         int column=int(floor(u*.922))+24;
         vec2 q=vec2((fract(u*.922)-.5)/.922,height-1.51);
         if(abs(q.x)<=.28/.922 && (panel[column/32]&(1u<<uint(column%32)))!=0u) {
-            color=display(monitor(q,column,facing,clamp(dist*.0007,.0005,.008)));
+            vec2 slope=-vec2(side?view.z:view.x,view.y)/max(.12,facing);
+            color=display(monitor(q,slope,column,facing,clamp(dist*.0007,.0005,.008)));
             if(projection!=0)color.a=projection==1?1.:linearTarget?dist:dist/64.;
             return;
         }
@@ -598,7 +703,7 @@ void main() {
 #ifdef RADIANCE
     if(radiance && layer==0 && chartImage.x>1) {
         bool moving,lens;
-        vec3 rgb=radianceAt(st,view,dist,contact,moving,lens);
+        vec3 rgb=radianceAt(st,view,dist,contact,moving,lens)*seamTint;
         if(!lens && broken!=0u) {
             Strip strip=wallStrip(u,axis);
             if((broken&(1u<<strip.slot))!=0u)
@@ -745,7 +850,7 @@ void main() {
         vec2 mirror=mod(shift+vec2(3,3.5),vec2(6,7))-vec2(3,3.5);
         rgb+=lightColor*exp(-dot(mirror*vec2(1.7,.7),mirror*vec2(1.7,.7)))*.22*(1.0-base.a);
     }
-    rgb=mix(rgb*ao+emission,vec3(.144,.166,.19),dist*.006);
+    rgb=mix(rgb*ao*seamTint+emission,vec3(.144,.166,.19),dist*.006);
     if(layer==0) {
         color=display(rgb);
         if(projection!=0)color.a=projection==1?1.:linearTarget?dist:dist/64.;

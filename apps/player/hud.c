@@ -40,7 +40,7 @@ enum { EVENTS = 3, HIT_TICKS = 14 };
 /* Top row of the in-game HUD, in points. */
 #define HUD_MARGIN 24.0
 #define HEADING_WIDTH 324.0
-#define METRICS_WIDTH 369.0
+#define METRICS_WIDTH 482.0
 #define SCORE_WIDTH 252.0
 
 /* In points for each mm of the map. */
@@ -115,9 +115,9 @@ struct player_hud_views {
 	struct label heading;
 	struct player_view *metrics;
 	struct label fps;
+	struct label physics;
 	struct label view_ms;
 	struct label latency;
-	struct label latency_title;
 
 	struct player_view *options;
 	struct option_button rates[3], sync[2];
@@ -548,13 +548,16 @@ static void add_status(struct player_hud_views *v)
 		      WHITE);
 	text(metrics, rect(80.0, 10.0, 34.0, 17.0), "FPS", 11.0, 0.38, GREY);
 	panel(metrics, rect(113.0, 10.0, 1.0, 20.0), WHITE, 0.18, 0.0);
-	text(metrics, rect(126.0, 10.0, 47.0, 17.0), "INPUT", 11.0, 0.38, GREY);
-	v->view_ms = text(metrics, rect(167.0, 9.0, 64.0, 23.0), "-", 16.0,
+	text(metrics, rect(125.0, 10.0, 37.0, 17.0), "PHYS", 11.0, 0.38, GREY);
+	v->physics = text(metrics, rect(163.0, 9.0, 76.0, 23.0), "-", 16.0,
 			  0.35, WHITE);
-	panel(metrics, rect(231.0, 10.0, 1.0, 20.0), WHITE, 0.18, 0.0);
-	v->latency_title = text(metrics, rect(244.0, 10.0, 49.0, 17.0), "MODEL",
-				11.0, 0.38, GREY);
-	v->latency = text(metrics, rect(295.0, 9.0, 72.0, 23.0), "-", 16.0,
+	panel(metrics, rect(241.0, 10.0, 1.0, 20.0), WHITE, 0.18, 0.0);
+	text(metrics, rect(253.0, 10.0, 41.0, 17.0), "INPUT", 11.0, 0.38, GREY);
+	v->view_ms = text(metrics, rect(295.0, 9.0, 64.0, 23.0), "-", 16.0,
+			  0.35, WHITE);
+	panel(metrics, rect(359.0, 10.0, 1.0, 20.0), WHITE, 0.18, 0.0);
+	text(metrics, rect(371.0, 10.0, 35.0, 17.0), "GPU", 11.0, 0.38, GREY);
+	v->latency = text(metrics, rect(406.0, 9.0, 72.0, 23.0), "-", 16.0,
 			  0.35, WHITE);
 }
 
@@ -1179,7 +1182,6 @@ void player_hud_arena(struct player_hud *hud,
 	player_view_hide(v->menu, playing);
 	player_view_hide(v->brand, playing);
 	player_view_hide(v->metrics, !playing);
-	set(&v->latency_title, "GPU");
 	player_view_hide(v->compass, !playing);
 	player_view_hide(v->reticle,
 			 !playing || (team && player_team_killed_by(team)));
@@ -1211,6 +1213,8 @@ void player_hud_counters(struct player_hud *hud,
 		setf(&v->fps, "%.1f", fps);
 	else
 		set(&v->fps, "-");
+	setf(&v->physics, metrics->physics_ms < 10.0 ? "%.2f ms" : "%.0f ms",
+	     metrics->physics_ms);
 	set_ms(&v->view_ms, metrics->has_view, metrics->view_ms);
 	set_ms(&v->latency, metrics->has_decode, metrics->decode_ms);
 }

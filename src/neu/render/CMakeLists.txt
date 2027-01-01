@@ -8,6 +8,10 @@ neu_module(render
     collapse.c
     collapse/armor.c
     collapse/limb.c
+    collapse/ragdoll.c
+    collapse/ragdoll/graph.c
+    collapse/ragdoll/solve.c
+    collapse/ragdoll/touch.c
     fighter.c
     fighter/gait.c
     light.c
@@ -17,6 +21,11 @@ neu_module(render
     weapon.c
 )
 target_link_libraries(neu_render PRIVATE neu::cgltf)
+
+option(NEU_RAGDOLL_GNN "Use graph-guided contact checks in local matches" OFF)
+if(NEU_RAGDOLL_GNN)
+  target_compile_definitions(neu_render PRIVATE NEU_RAGDOLL_GNN=1)
+endif()
 
 # The assets in read-only data, declared in embedded.h. One object file per
 # asset, so a program links only the ones it names.
@@ -33,6 +42,7 @@ neu_embed_models(neu_render
   frontline.neur
   frontline.neut
   gait.neuw
+  ragdoll.neuj
   materials/gear_light.neuh
   materials/gear_response.neug
 )
