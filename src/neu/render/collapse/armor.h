@@ -55,6 +55,8 @@ struct neu_armor_hit {
 	/* The contact and the shot in the world. */
 	struct neu_vec3 position;
 	struct neu_vec3 direction;
+	/* World-space plate normal facing the shooter at contact. */
+	struct neu_vec3 normal;
 };
 
 /*

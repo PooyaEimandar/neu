@@ -1742,6 +1742,7 @@ static int frame(struct loop *loop, struct neu_err *err)
 		return ret;
 	if (t - loop->last_hud > 0.15) {
 		loop->update = true;
+		loop->metrics.physics_ms = s->physics.ms;
 		player_hud_counters(&loop->hud, &loop->metrics, t);
 		loop->last_hud = t;
 	}

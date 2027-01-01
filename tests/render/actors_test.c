@@ -72,6 +72,8 @@ static struct match {
 	struct neu_squad squad;
 	struct neu_fighter_motion poses[NEU_FIGHTERS];
 	struct neu_held weapon;
+	/* Whether they fall as solid pieces. */
+	bool solid;
 	u64 rng;
 } match;
 
@@ -96,7 +98,12 @@ static void step(struct match *m, struct tally *tally)
 		if (round->eliminated_by[id] != NEU_NOBODY) {
 			neu_round_view(&game, round, round->eliminated_by[id],
 				       id);
-			neu_fighters_hit(&m->poses[id], old[id].pose, &game);
+			if (m->solid)
+				neu_fighters_hit_solid(&m->poses[id],
+						       old[id].pose, &game);
+			else
+				neu_fighters_hit(&m->poses[id], old[id].pose,
+						 &game);
 			tally->falls++;
 		} else if (!round->players[id].alive) {
 			neu_fighters_settle_with_cover(&m->poses[id],
@@ -168,11 +175,14 @@ static void present(struct match *m, struct tally *tally)
 	tally->bursts += neu_held_active(shots, &m->weapon);
 }
 
-static void play(struct match *m, u32 seed, struct tally *tally)
+static void play(struct match *m, u32 seed, bool solid, struct tally *tally)
 {
 	u32 tick;
 
-	*m = (struct match){ .rng = seed * 0x9E3779B97F4A7C15ULL + 7 };
+	*m = (struct match){
+		.solid = solid,
+		.rng = seed * 0x9E3779B97F4A7C15ULL + 7,
+	};
 	neu_squad_init(&m->squad, seed, NULL);
 	for (tick = 0; m->squad.round.result == NEU_PLAYING && tick < 6000;
 	     tick++) {
@@ -205,8 +215,8 @@ NEU_TEST(matches_with_falls_shots_and_bursts_never_allocate)
 	CHECK_EQ(allocations, before + 1);
 
 	before = allocations;
-	for (i = 0; i < ARRAY_SIZE(seeds); i++)
-		play(&match, seeds[i], &tally);
+	for (i = 0; i < 2 * ARRAY_SIZE(seeds); i++)
+		play(&match, seeds[i / 2], i % 2, &tally);
 	CHECK_EQ(allocations, before);
 	CHECK(tally.falls > 0);
 	CHECK(tally.shots > 0);

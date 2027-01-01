@@ -53,6 +53,8 @@ struct player_team {
 	bool camera_changed;
 	/* Ticks since the round ended, while the fallen settle. */
 	u16 extra_ticks;
+	/* Time spent tracing and updating falls in this tick. */
+	double physics_seconds;
 	bool has_last_hit;
 	struct player_hit last_hit;
 	/* The kill feed, oldest first. */

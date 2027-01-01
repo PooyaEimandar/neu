@@ -1,9 +1,14 @@
 /*
- * Fixed-rate Kiln falls. Only posed armor can intercept follow-up shots. The
- * underlying points never obstruct movement.
+ * Fixed-rate Kiln falls. Only posed armor can intercept follow-up shots. What
+ * lies on the ground never obstructs movement.
  *
- * The released limb is in collapse/limb.h, the armor trace in collapse/armor.h
- * and the floor and the walls in collapse/walls.h.
+ * A robot falls in one of two ways. In a match on this machine it becomes solid
+ * pieces that every shot can take further apart, collapse/ragdoll.h. Online it
+ * is points that carry the rig, and one limb can come off, collapse/limb.h: the
+ * players would not see the same joints break.
+ *
+ * The armor trace is in collapse/armor.h, and the floor and the walls of the
+ * points in collapse/walls.h.
  */
 #ifndef NEU_RENDER_COLLAPSE_H
 #define NEU_RENDER_COLLAPSE_H
@@ -11,6 +16,7 @@
 #include "neu/base/kernel.h"
 #include "neu/render/collapse/armor.h"
 #include "neu/render/collapse/limb.h"
+#include "neu/render/collapse/ragdoll.h"
 #include "neu/render/collapse/vector.h"
 #include "neu/world/arena.h"
 #include "neu/world/pose.h"
@@ -88,7 +94,14 @@ struct neu_collapse {
 	/* The last hit in the world, and the direction of the shot. */
 	float impact[3];
 	float direction[3];
+	float impact_normal[3];
 	struct neu_limb loose;
+	/*
+	 * The pieces below have taken over from the points and the limb, which
+	 * stay as they were then.
+	 */
+	bool solid;
+	struct neu_ragdoll ragdoll;
 };
 
 /**
@@ -104,9 +117,17 @@ void neu_collapse_init(struct neu_collapse *body, struct neu_pose old,
 		       const struct neu_arena *game,
 		       const struct neu_leg legs[2], float hip, float aim);
 
+/*
+ * Go on as solid pieces, in the pose and at the speed that the fall starts
+ * with. Only before its first step, and after neu_collapse_strike_armor().
+ */
+void neu_collapse_make_solid(struct neu_collapse *body);
+
 /* The rig parts that have come off, one bit each. */
 static inline u16 neu_collapse_detached_mask(const struct neu_collapse *body)
 {
+	if (body->solid)
+		return neu_ragdoll_loose(&body->ragdoll);
 	return body->has_loose ? body->loose.mask : 0;
 }
 
@@ -130,7 +151,10 @@ void neu_collapse_bounds(float out[4], const struct neu_collapse *body);
 /* Conservative corners for both the main and the reflected camera. */
 void neu_collapse_render_bounds(float lo[3], float hi[3],
 				const struct neu_collapse *body);
-/* Between the hips. */
+/*
+ * What the shadow and its walls are looked up from: the point between the hips,
+ * or the middle of all solid pieces.
+ */
 struct neu_vec3 neu_collapse_root(const struct neu_collapse *body);
 void neu_collapse_palette(struct neu_palette *out,
 			  const struct neu_collapse *body);

@@ -3,6 +3,20 @@
 
 #include "test.h"
 
+NEU_TEST(physics_averages_ticks_including_idle_ones)
+{
+	struct player_physics_time time = {};
+	u32 i;
+
+	player_physics_record(&time, 0.001);
+	for (i = 0; i < 9; i++)
+		player_physics_record(&time, 0.0);
+	CHECK_EQ(time.ms, 0.1);
+	for (i = 0; i < 10; i++)
+		player_physics_record(&time, 0.0);
+	CHECK_EQ(time.ms, 0.0);
+}
+
 NEU_TEST(preview_does_not_count_as_inference_or_inflate_fps)
 {
 	struct player_metrics m = {};

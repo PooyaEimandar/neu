@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "app.h"
@@ -51,9 +52,48 @@ static void leave(struct table *table, const struct player_session *s)
 	table->count = kept;
 }
 
+/* A socket that sends to itself. */
+static int open_marker(void)
+{
+	const struct timeval patience = { .tv_sec = 10 };
+	struct sockaddr_in self = {
+#if defined(__APPLE__)
+		.sin_len = sizeof(self),
+#endif
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	socklen_t len = sizeof(self);
+	const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+	CHECK_GE(fd, 0);
+	CHECK_EQ(bind(fd, (const struct sockaddr *)&self, len), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&self, &len), 0);
+	CHECK_EQ(connect(fd, (const struct sockaddr *)&self, len), 0);
+	CHECK_EQ(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience,
+			    sizeof(patience)),
+		 0);
+	return fd;
+}
+
+/*
+ * Wait until what the sessions sent has arrived. macOS delivers over loopback
+ * only after sendto() has returned, and on a busy machine the table's clock
+ * would be many ticks on by then. Packets keep their order, so once this last
+ * one is back, those before it are there too.
+ */
+static void deliver(int marker)
+{
+	u8 byte = 0;
+
+	CHECK_EQ(send(marker, &byte, 1, 0), 1);
+	CHECK_EQ(recv(marker, &byte, 1, 0), 1);
+}
+
 static void run(struct table *table, double seconds)
 {
 	const size_t steps = (size_t)(seconds * 240.0);
+	const int marker = open_marker();
 	struct player_session *s;
 	size_t i;
 	u32 k;
@@ -68,8 +108,10 @@ static void run(struct table *table, double seconds)
 			 * be ahead.
 			 */
 			s->next = min(s->next, table->t + PLAYER_STEP);
+			deliver(marker);
 		}
 	}
+	close(marker);
 }
 
 /* A session is large, so it does not go on the stack. */

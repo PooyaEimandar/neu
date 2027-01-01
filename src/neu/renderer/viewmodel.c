@@ -1091,7 +1091,7 @@ void neu_viewmodel_capture_reflection(const struct neu_viewmodel *vm,
 
 /* What the passes over the world share. The objects are borrowed. */
 struct frame {
-	const struct neu_viewmodel *vm;
+	struct neu_viewmodel *vm;
 	const struct neu_gpu *gpu;
 	const struct neu_viewmodel_scene *scene;
 	/* The upscaled world. */
@@ -1485,7 +1485,7 @@ static int draw_meshes(const struct frame *f, neu_cmd_t cmd, bool layer,
 	/* Restore Kite's slots and the map for the effects. */
 	bind_kite(f, draw);
 	neu_fragment_textures(draw, 0, &vm->detail, 1);
-	neu_debris_draw(vm, draw, f->scene->damage, f->scene->tick,
+	neu_debris_draw(f->vm, draw, f->scene->damage, f->scene->tick,
 			f->scene->params);
 	effects.draw = draw;
 	draw_bursts(&effects, layer);

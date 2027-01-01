@@ -17,7 +17,7 @@ Press **1** for Neural Shading or **2** for Neural Radiance. **0** toggles betwe
 
 ## Neural networks in Frontline
 
-The render mode changes how the scene is drawn. Bot decisions and robot animation run in all three modes. The links below open the training code. MLP stands for multilayer perceptron.
+The render mode changes how the scene is drawn. Bot decisions, robot animation, local fall physics and debris motion run in all three modes. The links below open the training code. MLP stands for multilayer perceptron.
 
 | Game system | Model or algorithm | What it does |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ The render mode changes how the scene is drawn. Bot decisions and robot animatio
 | [Weapon and robot lighting](research/arena/train_gear_light.py) | Per-part MLP with [learned vertex weights](research/arena/train_looks.py) | Adjusts diffuse light, highlights and lamp contributions as each part moves. No Neural uses only the baked weights. |
 | [Robot shadows](research/arena/train_caster.py) | Hypernetwork and per-texel MLP | In Neural Radiance, pose and light direction set the weights for a standing robot's floor shadow. Fallen robots cast shadows from their meshes. |
 | [Robot animation](research/arena/train_gait.py) | Recurrent network trained with differentiable kinematics | Corrects foot placement, balance and body motion during turns, starts and stops. |
+| [Freight cases, lamps and LCDs](research/arena/train_fracture.py) | Shared graph neural network (GNN) | Uses the hit location, angle and earlier damage to predict how each part flexes. This shapes dents, tears, cracks and the motion of debris. |
+| [Fallen robots](research/arena/train_ragdoll.py) | GNN with max pooling | In [opt-in local matches](docs/benchmarks.md#graph-guided-contacts), predicts when to check for redundant contact updates. The solver verifies each skip and keeps all four passes. |
 | [Bot decisions](research/arena/train_bots.py) | Quantised MLP trained by imitation and proximal policy optimisation (PPO) | The default bot policy runs on the CPU and uses integer arithmetic to choose movement, aim, fire and reload actions. |
 
 Frontline trains the Neural Radiance decoder and surface codes together for this arena. A new map needs its own lighting field. When cover breaks, the renderer [updates nearby light samples](docs/browser.md#bounced-light-after-destruction) without retraining.

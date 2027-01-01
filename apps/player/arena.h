@@ -11,6 +11,7 @@
 #include "app.h"
 #include "arena/net.h"
 #include "arena/team.h"
+#include "controls.h"
 #include "cursor.h"
 #include "neu/base/err.h"
 #include "neu/base/file.h"
@@ -292,6 +293,7 @@ struct player_hands {
  */
 struct player_session {
 	struct player_pacing pacing;
+	struct player_physics_time physics;
 	double next_draw;
 	enum player_mode mode;
 	/* The last one with networks, for the key that turns them off. */

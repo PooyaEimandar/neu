@@ -98,6 +98,15 @@ void neu_fighters_hit(struct neu_fighter_motion *motion, struct neu_pose old,
 	motion->has_fall = true;
 }
 
+void neu_fighters_hit_solid(struct neu_fighter_motion *motion,
+			    struct neu_pose old, const struct neu_arena *shot)
+{
+	if (motion->has_fall)
+		return;
+	neu_fighters_hit(motion, old, shot);
+	neu_collapse_make_solid(&motion->fall);
+}
+
 bool neu_fighters_hit_fallen(struct neu_fighter_motion *poses, size_t nr,
 			     const struct neu_shot_ray *ray)
 {
@@ -378,6 +387,21 @@ void neu_fighters_write(const struct neu_fighter_motion *motion,
 	p[57] = atan2f(0.12F, fmaxf(range, 0.8F));
 }
 
+/*
+ * The parts that can lie behind a wall as seen from the middle of the robot,
+ * one bit each. The shaders leave out what else does, because the limbs of a
+ * robot that stands next to a thin wall reach through it. Solid pieces are back
+ * on their side after a second, and can then lie around a corner.
+ */
+static u16 free_parts(const struct neu_collapse *fall)
+{
+	const u16 detached = neu_collapse_detached_mask(fall);
+
+	if (!fall->solid)
+		return detached;
+	return fall->age < NEU_TICK_HZ ? detached | BIT(CARBINE) : UINT16_MAX;
+}
+
 /* The pose of a fallen fighter: its bones, and its hits in the gait slots. */
 static void init_fallen(struct neu_actor *actor,
 			const struct neu_collapse *fall)
@@ -389,12 +413,13 @@ static void init_fallen(struct neu_actor *actor,
 	pose[5] = root.z;
 	pose[42] = -1.0F - (float)fall->age;
 	memcpy(&pose[44], fall->impact, sizeof(fall->impact));
-	pose[47] = (float)neu_collapse_detached_mask(fall);
+	pose[47] = (float)free_parts(fall);
 	memcpy(&pose[48], fall->direction, sizeof(fall->direction));
 	pose[51] = (float)fall->impact_age;
 	/* Live gait channels are free after the switch to rigid bones. */
 	memcpy(&pose[52], fall->armor, sizeof(fall->armor));
 	pose[56] = hypotf(root.x - pose[0], root.z - pose[1]);
+	memcpy(&pose[57], fall->impact_normal, sizeof(fall->impact_normal));
 	neu_collapse_palette(&actor->bones, fall);
 	memcpy(actor->scars, fall->scars, sizeof(fall->scars));
 	neu_collapse_render_bounds(actor->bounds[0], actor->bounds[1], fall);

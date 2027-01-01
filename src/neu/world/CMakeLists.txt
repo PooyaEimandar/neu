@@ -6,6 +6,7 @@ neu_module(world
     arena.c
     arena/battle.c
     arena/battle/damage.c
+    arena/battle/damage/fracture.c
     arena/battle/damage/fixtures.c
     arena/elimination.c
     arena/elimination/bots.c
@@ -13,3 +14,4 @@ neu_module(world
     arena/elimination/policy.c
     arena/patrol.c
 )
+neu_embed_models(neu_world fracture_v2.neuf)

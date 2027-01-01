@@ -10,6 +10,7 @@
  * folder for pictures, they write every 60th frame there, or as often as said.
  */
 #include <math.h>
+#include <stdio.h>
 
 #include "bench.h"
 #include "neu/base/num.h"
@@ -18,6 +19,8 @@
 #include "neu/net/arena.h"
 #include "neu/net/arena/link.h"
 #include "neu/render/collapse.h"
+#include "neu/render/collapse/ragdoll/graph.h"
+#include "neu/world/arena/battle/damage/fracture.h"
 #include "neu/render/mesh.h"
 #include "neu/world/arena/elimination.h"
 #include "neu/world/arena/elimination/bots.h"
@@ -418,30 +421,29 @@ static void fall_init(struct neu_collapse *body, struct neu_arena *game,
 	neu_collapse_init(body, old, game, legs, hip, aim);
 }
 
-static u64 hash_palette(u64 hash, const struct neu_collapse *body)
+static u64 hash_palette(u64 hash, const struct neu_palette *palette)
 {
-	struct neu_palette palette;
 	u32 part;
 	u32 i;
 
-	neu_collapse_palette(&palette, body);
 	for (part = 0; part < NEU_RIG_PARTS; part++) {
 		for (i = 0; i < 12; i++)
 			hash = bench_hash_u64(
-				hash, float_bits(palette.parts[part]
+				hash, float_bits(palette->parts[part]
 							 .rows[i / 4][i % 4]));
 	}
 	return hash;
 }
 
 /*
- * 600 scripted ragdoll falls of 180 ticks each in both arenas, with the gate
+ * 600 scripted falls of 180 ticks each in both arenas, with the gate
  * and the broken cases changing under them.
  */
 static int bench_collapse(void)
 {
 	enum { SEEDS = 600, TICKS = 180, STEPS = SEEDS * TICKS };
 	u64 hash = BENCH_HASH_INIT;
+	struct neu_palette palette;
 	struct neu_collapse body;
 	struct neu_arena game;
 	float bounds[4];
@@ -474,11 +476,266 @@ static int bench_collapse(void)
 				hash = bench_hash_u64(hash,
 						      float_bits(bounds[i]));
 		}
-		hash = hash_palette(hash, &body);
+		neu_collapse_palette(&palette, &body);
+		hash = hash_palette(hash, &palette);
 	}
 	secs = bench_now() - start;
 	pr_info("name=render.collapse check=%016llx steps=%u us_per_step=%.4f",
 		(unsigned long long)hash, STEPS, secs * 1e6 / STEPS);
+	return 0;
+}
+
+/* Shoot a part of the robot, somewhere on its box, from a random side. */
+static void shoot_ragdoll(struct neu_ragdoll *ragdoll, struct lcg *rng)
+{
+	const u32 part = lcg_next(rng) % NEU_RAGDOLL_PIECES;
+	struct neu_vec3 at = ragdoll->pieces[part].at;
+	struct neu_vec3 way;
+
+	at.x += lcg_milli(rng, -60, 60);
+	at.y += lcg_milli(rng, -60, 60);
+	at.z += lcg_milli(rng, -60, 60);
+	way.x = lcg_milli(rng, -600, 600);
+	way.z = lcg_milli(rng, -600, 600);
+	way.y = -sqrtf(1.0F - way.x * way.x - way.z * way.z);
+	neu_ragdoll_strike(ragdoll, part, at, way);
+}
+
+static float square(float x)
+{
+	return x * x;
+}
+
+/*
+ * At a corner, translation plus a bound on rotation gives the distance
+ * between two solutions. Include the speed error over the next substep.
+ */
+static float fall_error(const struct neu_ragdoll *full,
+			const struct neu_ragdoll *fast)
+{
+	const struct neu_piece *a;
+	const struct neu_piece *b;
+	struct neu_vec3 corner;
+	float error = 0.0F;
+	float angle;
+	float radius;
+	float speed;
+	float gap;
+	u32 i;
+
+	for (i = 0; i < NEU_RAGDOLL_PIECES; i++) {
+		a = &full->pieces[i];
+		b = &fast->pieces[i];
+		corner = neu_vec3_load(neu_ragdoll_shapes[i].half);
+		radius = neu_vec3_len(corner);
+		angle = 2.0F * sqrtf(square(a->turn.x - b->turn.x) +
+				     square(a->turn.y - b->turn.y) +
+				     square(a->turn.z - b->turn.z) +
+				     square(a->turn.w - b->turn.w));
+		speed = neu_vec3_len(neu_vec3_sub(a->speed, b->speed)) +
+			radius * neu_vec3_len(neu_vec3_sub(a->spin, b->spin));
+		gap = neu_vec3_len(neu_vec3_sub(a->at, b->at)) + radius * angle;
+		error = fmaxf(error, gap + NEU_RAGDOLL_DT * speed);
+	}
+	return error * 1000.0F;
+}
+
+/* Do not split neighbouring ticks of one fall across training and validation. */
+static int record_falls(FILE *file)
+{
+	struct neu_fall_graph graph;
+	struct neu_ragdoll full;
+	struct neu_ragdoll fast;
+	struct neu_collapse body;
+	struct neu_arena game;
+	struct lcg rng;
+	float label[2];
+	u32 seed;
+	u32 tick;
+
+	/* Three groups of 480 falls for training, calibration and testing. */
+	for (seed = 1000; seed < 2440; seed++) {
+		rng.state = (u64)seed * 0x9E3779B97F4A7C15ULL + 1;
+		fall_init(&body, &game, &rng, seed);
+		neu_ragdoll_init(&full, &body);
+		for (tick = 0; tick < 360; tick++) {
+			if (seed % 3 == 0 && tick >= 60 && tick < 180 &&
+			    tick % 20 == 0)
+				shoot_ragdoll(&full, &rng);
+			if (neu_ragdoll_asleep(&full))
+				continue;
+			if (!neu_fall_settling(&full)) {
+				neu_ragdoll_advance(&full, game.open,
+						    game.damage.broken,
+						    NEU_SWEEPS_FULL, NULL);
+				continue;
+			}
+			fast = full;
+			neu_ragdoll_advance(&fast, game.open,
+					    game.damage.broken,
+					    NEU_SWEEPS_SHORT, &graph);
+			neu_ragdoll_advance(&full, game.open,
+					    game.damage.broken, NEU_SWEEPS_FULL,
+					    NULL);
+			label[0] = (float)seed;
+			label[1] = fall_error(&full, &fast);
+			if (fwrite(label, sizeof(label), 1, file) != 1 ||
+			    fwrite(&graph, sizeof(graph), 1, file) != 1)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int capture_falls(const char *path)
+{
+	FILE *file = fopen(path, "wbx");
+	int result;
+
+	if (!file) {
+		pr_err("Cannot create %s", path);
+		return 1;
+	}
+	result = record_falls(file);
+	return fclose(file) || result;
+}
+
+struct fall_times {
+	u64 hash;
+	u64 joints;
+	double secs;
+	u32 steps;
+	u32 short_steps;
+	u32 scores;
+	u32 skipped;
+};
+
+/* Replay from the same pose and RNG state. Aim relative to the piece on
+ * each run so that a different landing does not turn a hit into a miss. */
+static u32 time_fall(struct fall_times *times, const struct neu_collapse *body,
+		     struct lcg rng, u32 sweeps, u32 shots)
+{
+	struct neu_ragdoll ragdoll;
+	struct neu_palette palette;
+	double start = bench_now();
+	u32 holding;
+	u32 tick;
+	u32 used;
+
+	neu_ragdoll_init(&ragdoll, body);
+	for (tick = 0; tick < 360; tick++) {
+		if ((shots == 6 && tick >= 60 && tick < 180 &&
+		     tick % 20 == 0) ||
+		    (shots == 2 && (tick == 150 || tick == 270)))
+			shoot_ragdoll(&ragdoll, &rng);
+		used = neu_ragdoll_advance(&ragdoll, body->gate, body->broken,
+					   sweeps, NULL);
+		times->steps += used != 0;
+		times->short_steps += used == NEU_SWEEPS_SHORT;
+		times->scores += used && ragdoll.scored_at == ragdoll.age;
+		times->skipped += ragdoll.skipped;
+	}
+	times->secs += bench_now() - start;
+	holding = neu_ragdoll_holding(&ragdoll);
+	neu_ragdoll_palette(&palette, &ragdoll);
+	times->hash =
+		bench_hash_u64(hash_palette(times->hash, &palette), holding);
+	times->joints = bench_hash_u64(times->joints, holding);
+	return holding;
+}
+
+static int bench_ragdoll(const char *name, u32 sweeps, const char *option)
+{
+	const bool paired = neu_streq(name, "render.ragdoll-compare") ||
+			    neu_streq(name, "render.ragdoll-graph-compare") ||
+			    neu_streq(name, "render.ragdoll-approx-compare");
+	struct fall_times trial = { .hash = BENCH_HASH_INIT,
+				    .joints = BENCH_HASH_INIT };
+	struct fall_times full = trial;
+	struct neu_collapse body;
+	struct neu_arena game;
+	struct lcg rng;
+	u32 different = 0;
+	u32 shots = 6;
+	u32 seed;
+
+	if (neu_streq(option, "--delayed"))
+		shots = 2;
+	else if (neu_streq(option, "--no-shots"))
+		shots = 0;
+	else if (*option)
+		return 2;
+
+	for (seed = 0; seed < 600; seed++) {
+		u32 reference = 0;
+		u32 result;
+		/* Every fourth seed is the hall. Reverse after each group. */
+		const bool first = (seed & 4) != 0;
+
+		rng.state = (u64)seed * 0x9E3779B97F4A7C15ULL + 1;
+		fall_init(&body, &game, &rng, seed);
+		if (paired && first)
+			reference = time_fall(&full, &body, rng,
+					      NEU_SWEEPS_FULL, shots);
+		result = time_fall(&trial, &body, rng, sweeps, shots);
+		if (paired && !first)
+			reference = time_fall(&full, &body, rng,
+					      NEU_SWEEPS_FULL, shots);
+		different += paired && reference != result;
+	}
+	pr_info("name=%s shots=%u check=%016llx joints=%016llx steps=%u short=%u scores=%u skipped=%u us_per_step=%.4f total_ms=%.2f",
+		name, shots, (unsigned long long)trial.hash,
+		(unsigned long long)trial.joints, trial.steps,
+		trial.short_steps, trial.scores, trial.skipped,
+		trial.secs * 1e6 / trial.steps, trial.secs * 1e3);
+	if (paired)
+		pr_info("full_ms=%.2f saved_pct=%.2f different_joints=%u/600 full_check=%016llx",
+			full.secs * 1e3, 100.0 * (1.0 - trial.secs / full.secs),
+			different, (unsigned long long)full.hash);
+	if (paired && sweeps != NEU_SWEEPS_APPROXIMATE &&
+	    (different || trial.short_steps || trial.hash != full.hash ||
+	     trial.steps != full.steps))
+		return 1;
+	return 0;
+}
+
+/* Cycle through all three structures. Time only inference, with no cache,
+ * packing, renderer or checksum in the timed section. */
+static int bench_fracture(void)
+{
+	enum { HITS = 512, REPEATS = 1024, NODES = NEU_FRACTURE_NODES };
+	float impulse[HITS][NODES] = {};
+	float response[HITS][NODES];
+	struct lcg rng = { .state = 1 };
+	u64 hash = BENCH_HASH_INIT;
+	double secs = 0;
+	double start;
+	u32 i;
+	u32 j;
+
+	for (i = 0; i < HITS; i++) {
+		const float force = lcg_milli(&rng, 450, 1000);
+		const float share = lcg_milli(&rng, 0, 1000);
+		const u32 node = lcg_next(&rng) % (NODES - 1);
+
+		impulse[i][node] = force * share;
+		impulse[i][i % 3 == NEU_FRAME_LAMP ? node + 1 : node ^ 1] =
+			force * (1.0F - share);
+	}
+	neu_fracture_predict(response[0], impulse[0], NEU_FRAME_CASE, 0);
+	for (j = 0; j < REPEATS; j++) {
+		start = bench_now();
+		for (i = 0; i < HITS; i++)
+			neu_fracture_predict(response[i], impulse[i],
+					     (enum neu_structure)(i % 3),
+					     i * 0x8730492U);
+		secs += bench_now() - start;
+		hash = bench_hash_bytes(hash,
+					neu_bytes(response, sizeof(response)));
+	}
+	pr_info("name=render.fracture check=%016llx hits=%u ns_per_hit=%.2f",
+		(unsigned long long)hash, HITS * REPEATS,
+		secs * 1e9 / (HITS * REPEATS));
 	return 0;
 }
 
@@ -539,6 +796,26 @@ int main(int argc, char **argv)
 		return bench_session();
 	if (neu_streq(name, "render.collapse"))
 		return bench_collapse();
+	if (neu_streq(name, "render.fracture"))
+		return bench_fracture();
+	if (neu_streq(name, "render.ragdoll") ||
+	    neu_streq(name, "render.ragdoll-compare"))
+		return bench_ragdoll(name, NEU_SWEEPS_AUTO,
+				     argc > 2 ? local : "");
+	if (neu_streq(name, "render.ragdoll-plain"))
+		return bench_ragdoll(name, NEU_SWEEPS_FULL,
+				     argc > 2 ? local : "");
+	if (neu_streq(name, "render.ragdoll-graph-compare"))
+		return bench_ragdoll(name, NEU_SWEEPS_GRAPH,
+				     argc > 2 ? local : "");
+	if (neu_streq(name, "render.ragdoll-approx-compare"))
+		return bench_ragdoll(name, NEU_SWEEPS_APPROXIMATE,
+				     argc > 2 ? local : "");
+	if (neu_streq(name, "render.ragdoll-short"))
+		return bench_ragdoll(name, NEU_SWEEPS_SHORT,
+				     argc > 2 ? local : "");
+	if (neu_streq(name, "render.ragdoll-data") && argc == 3)
+		return capture_falls(argv[2]);
 	if (neu_streq(name, "mesh.load"))
 		return bench_meshes();
 #if defined(__APPLE__) || defined(NEU_GPU_VULKAN) || defined(NEU_GPU_WEBGPU)

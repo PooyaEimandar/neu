@@ -115,6 +115,7 @@ def controls(page, radiance=False):
     wait(page, "document.body.innerText.includes('NPCs frozen')")
     assert page.value("!document.body.innerText.includes(document.getElementById('version').textContent)")
     check_separators(page)
+    wait(page, r"/\nPHYS\n\d+(?:\.\d{2})? ms\nINPUT\n/.test(document.getElementById('overlay').innerText)")
     # The scoreboard may move to its own row, but must never cover ammo.
     assert page.value("""(() => {
         const labels = [...document.querySelectorAll('#overlay .text')];
@@ -122,6 +123,10 @@ def controls(page, radiance=False):
         const panel = node => node.parentElement.getBoundingClientRect();
         const heading = label('12 / 12');
         const ammo = panel(heading), score = panel(label('BLUE')), metrics = panel(label('FPS'));
+        const physics = label('PHYS'), input = label('INPUT');
+        if (physics.parentElement !== label('FPS').parentElement ||
+            physics.getBoundingClientRect().left < label('FPS').getBoundingClientRect().right ||
+            physics.getBoundingClientRect().right > input.getBoundingClientRect().left) return false;
         const range = document.createRange();
         range.selectNodeContents(heading);
         return range.getBoundingClientRect().right < ammo.right && ammo.right <= metrics.left &&
@@ -247,13 +252,18 @@ def fixture_damage(page, url):
         };
         gl.drawArraysInstanced = function(...args) {
             draw.apply(this, args);
-            if (!window.camera && args[2] === 36) {
+            // A group of six glass shadows also has 36 vertices.
+            const room = args[2] === 36 &&
+                this.getUniformLocation(this.getParameter(this.CURRENT_PROGRAM), 'projection');
+            if (!window.camera && room) {
                 const program = this.getParameter(this.CURRENT_PROGRAM);
                 const p = this.getUniformLocation(program, 'p');
                 const pitch = this.getUniformLocation(program, 'p[3]');
                 const readout = this.getUniformLocation(program, 'readout');
                 const neural = this.getUniformLocation(program, 'neural');
                 window.neuralEnabled = () => this.getUniform(program, neural);
+                window.damageWords = (key, count) => Array.from({length: count}, (_, i) =>
+                    [...this.getUniform(program, this.getUniformLocation(program, key+'['+i+']'))]).flat();
                 window.gameTick = () => this.getUniform(program, readout)[0];
                 // The LCD clock runs at 60 Hz and wraps once a minute.
                 window.ticksSince = start => (gameTick() - start + 3600) % 3600;
@@ -261,21 +271,24 @@ def fixture_damage(page, url):
                 const feet = this.getUniformLocation(program, 'feet[0]');
                 window.firstActor = () => [...this.getUniform(program, feet)];
             }
-            if (args[2] === 36) {
+            if (room) {
                 const program = this.getParameter(this.CURRENT_PROGRAM);
-                const projection = this.getUniformLocation(program, 'projection');
-                if (this.getUniform(program, projection) === 0) {
+                if (this.getUniform(program, room) === 0) {
                     window.roomSize = Array.from(this.getParameter(this.VIEWPORT)).slice(2);
                     window.solids = args[3];
                     window.debris = 0;
+                    window.fragments = 0;
                     window.rotor = i => [...this.getUniform(program, this.getUniformLocation(program, 'rotors['+i+']'))];
                     if (window.probe?.raw) measure(this, ...window.roomSize);
                 }
             }
-            if (args[2] === 48 * 36) {
-                window.debris = args[3];
+            if (args[1] >= 48 * 6) {
                 const program = this.getParameter(this.CURRENT_PROGRAM);
                 const mirror = this.getUniform(program, this.getUniformLocation(program, 'mirrored'));
+                if (!mirror) {
+                    if (args[1] === 48 * 6) window.debris = args[3];
+                    window.fragments += args[2] / 36 * args[3];
+                }
                 if (this.getParameter(this.VIEWPORT).slice(2).join() === '1920,1080' &&
                     this.isEnabled(this.BLEND) && this.getParameter(this.BLEND_SRC_RGB) === this.ONE)
                     window.passes[mirror ? 'debrisMirror' : 'debris'] = true;
@@ -440,7 +453,7 @@ def fixture_damage(page, url):
     assert brightness(6) > 200
     shoot(11)
     assert brightness(6) < 60
-    assert page.value("window.debris") == 1
+    assert page.value("[window.debris, window.fragments]") == [1, 12]
     assert page.value("passes.debris && passes.debrisMirror"), "missing full-resolution debris pass"
     # The lamp illuminates this wall. Its paint should darken without
     # changing the spatial pattern of the grain and lettering.
@@ -459,18 +472,30 @@ def fixture_damage(page, url):
     assert brightness(8) > 25
     shoot(10)
     cracked = brightness(80)
-    assert brightness(8) < 20 and cracked > 30, "first shot should crack a lit LCD"
+    assert page.value("damageWords('stress',6).some(Boolean)"), "missing LCD wear on first hit"
+    centre = brightness(8)
+    assert centre < 20 and cracked > 30, ("first shot should crack a lit LCD", centre, cracked)
     shoot(9)
     # The broken edges still catch light. Compare the same area across hits.
     dark = brightness(80)
     assert dark < .7 * cracked, (cracked, dark)
     assert page.value("window.debris") >= 1, "the second hit should dislodge glass"
+    assert page.value("fragments === debris * 12"), "unexpected LCD shard count"
     # Check the same surface before the two modes' different tone curves.
     raw_dark = brightness(80, raw=True)
     key(page, "Digit1")
     wait(page, "document.body.innerText.includes('GL NN')")
     assert brightness(80) < .7 * cracked
     assert abs(brightness(80, raw=True) - raw_dark) < 1, "changing modes lost the LCD damage"
+    shoot(8)
+    assert page.value("fragments === (debris - 1) * 12 + 6"), "third hit should free six more shards"
+    assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
+    # The last hit should leave only teeth of glass at the bezel. Each hit
+    # frees one more batch of six, with no duplicates after the eighth.
+    for ammo in (7, 6, 5, 4, 3, 2):
+        shoot(ammo)
+    assert page.value("fragments === 48 && debris === 7")
     assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
 
     # No Neural uses only baked vertex weights, even after a lit frame.
@@ -497,6 +522,16 @@ def fixture_damage(page, url):
     peaks = sum(a < b > c for a, b, c in zip(columns, columns[1:], columns[2:]))
     assert peaks >= 3, ("coolant fins lost at close range", peaks, columns)
 
+    # Hit opposite ends of the same diffuser. No second strip or electrical failure.
+    start()
+    aim(-.62, -16.4, 2.83)
+    shoot(11)
+    assert page.value("fragments === 12 && !damageWords('torn',6).some(Boolean)")
+    aim(.62, -16.4, 2.83)
+    shoot(10)
+    assert page.value("fragments === 18 && damageWords('torn',6).some(Boolean)")
+    assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
+
     # A shattered case leaves the room mesh and produces 48 pieces.
     start()
     aim(0, 0, 1.5)
@@ -508,8 +543,11 @@ def fixture_damage(page, url):
     assert south[0] == south[2] == 0 and south[1] > 0 and north[1] > 0, (south, north)
     for ammo in (11, 10, 9, 8):
         shoot(ammo)
+        if ammo > 8:
+            assert page.value("damageWords('caseWear',2)[0] !== 0")
+            assert page.value("solids") == before
     assert page.value("solids") == before - 1
-    assert page.value("debris") == 1
+    assert page.value("[debris, fragments]") == [1, 48]
     opened = page.value("caseLight(63,73)")
     assert opened[:2] == [0, 0] and opened[2] > 0, (south, opened)
     assert page.value("caseLight(80,94)") == north, "unrelated cover changed"
@@ -536,6 +574,7 @@ def fixture_damage(page, url):
     lit = brightness(6)
     shoot(9)
     assert brightness(6) < .45 * lit and page.value("debris") == 3
+    assert page.value("fragments") == 2 * 48 + 12
 
     # A direct hub hit breaks the other fan immediately. Test the rendered
     # grille around it too, since the motor could stop behind an intact face.

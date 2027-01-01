@@ -264,6 +264,7 @@ static bool ceiling_lens(struct neu_lens *out, const struct sight *s)
 		return false;
 	out->word = NEU_WALL_WORDS + (u32)bit / 32;
 	out->bit = BIT((u32)bit % 32);
+	out->half_length = 1.39F;
 	out->offset = strike(u + shift(s->dz * scale));
 	return true;
 }
@@ -282,6 +283,7 @@ static bool gantry_lens(struct neu_lens *out, const struct sight *s)
 		return false;
 	out->word = NEU_WALL_WORDS + 4;
 	out->bit = BIT((u32)bit);
+	out->half_length = GANTRY_PITCH * 0.41F;
 	out->offset = strike(u + shift(s->dx * scale));
 	return true;
 }
@@ -299,6 +301,7 @@ static bool canopy_lens(struct neu_lens *out, const struct sight *s)
 		return false;
 	out->word = NEU_WALL_WORDS + 4;
 	out->bit = BIT((u32)(sat_s32(row) + 11));
+	out->half_length = CANOPY_PITCH * 0.41F;
 	out->offset = strike(u + shift(s->dz * scale));
 	return true;
 }
@@ -359,6 +362,7 @@ static bool wall_lens(struct neu_lens *out, const struct sight *s, u32 id,
 	}
 	out->word = id * 4 + face;
 	out->bit = BIT(slot);
+	out->half_length = len;
 	out->offset = strike(pos);
 	return true;
 }

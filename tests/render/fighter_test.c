@@ -168,6 +168,162 @@ NEU_TEST(limb_shots_release_only_the_struck_chain)
 	}
 }
 
+/* The same shot in a match on this machine alone. */
+static void strike_solid(struct neu_fighter_motion *motion,
+			 struct neu_pose from, struct neu_pose at, s32 pitch)
+{
+	struct neu_arena shot;
+
+	neu_arena_battle(&shot);
+	shot.players[0] = from;
+	shot.players[1] = at;
+	shot.pitch[0] = pitch;
+	*motion = (struct neu_fighter_motion){};
+	neu_fighters_hit_solid(motion, at, &shot);
+	CHECK(motion->has_fall && motion->fall.solid);
+}
+
+/* From straight above, at the middle of what is drawn of @part. */
+static bool shoot_down_at(struct neu_fighter_motion *motion, u32 part)
+{
+	const struct neu_armor_part *plates =
+		&neu_fighters_armor()->parts[part];
+	const struct neu_palette now = palette(&motion->fall);
+	struct neu_shot_ray ray = {
+		.direction = { 0.0F, -1.0F, 0.0F },
+		.range = 4.0F,
+	};
+	float middle[3];
+	u32 i;
+
+	for (i = 0; i < 3; i++)
+		middle[i] = 0.5F * (plates->lo[i] + plates->hi[i]);
+	place(ray.origin, &now.parts[part], middle);
+	ray.origin[1] += 2.0F;
+	return neu_fighters_hit_fallen(motion, 1, &ray);
+}
+
+NEU_TEST(solid_robot_loses_what_the_killing_shot_cut_off_and_no_more)
+{
+	static const struct {
+		s32 x;
+		s32 pitch;
+		u16 mask;
+	} cases[] = {
+		{ -220, 0, 0x9800 },   { 220, 0, 0x4600 },    { 100, -8000, 0 },
+		{ 140, -31000, 0x20 }, { 140, -27000, 0x30 }, { 0, 0, 0 },
+	};
+	const struct neu_pose at = { 0, -4300, 180000 };
+	struct neu_fighter_motion points;
+	struct neu_fighter_motion solid;
+	struct neu_palette a;
+	struct neu_palette b;
+	struct neu_pose from;
+	size_t i;
+	u32 part;
+
+	prepare();
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		from = (struct neu_pose){ cases[i].x, -6650, 0 };
+		strike(&points, from, at, cases[i].pitch);
+		strike_solid(&solid, from, at, cases[i].pitch);
+		/* No part jumps when the pieces take over. */
+		a = palette(&points.fall);
+		b = palette(&solid.fall);
+		for (part = 0; part < NEU_RIG_PARTS; part++)
+			CHECK_LT(fabsf(a.parts[part].rows[1][3] -
+				       b.parts[part].rows[1][3]),
+				 0.001F);
+		CHECK_EQ(neu_collapse_detached_mask(&solid.fall),
+			 cases[i].mask);
+		settle(&solid, 240);
+		CHECK_EQ(neu_collapse_detached_mask(&solid.fall),
+			 cases[i].mask);
+	}
+}
+
+NEU_TEST(impact_normal_faces_the_shooter_and_stays_at_contact)
+{
+	const struct neu_pose from = { 0, -6650, 0 };
+	const struct neu_pose at = { 0, -4300, 180000 };
+	struct neu_fighter_motion m;
+	struct neu_vec3 normal;
+	struct neu_actor actor;
+
+	prepare();
+	strike_solid(&m, from, at, 0);
+	normal = neu_vec3_load(m.fall.impact_normal);
+	CHECK_LT(fabsf(neu_vec3_len(normal) - 1.0F), 1e-4F);
+	CHECK_LT(neu_vec3_dot(normal, neu_vec3_load(m.fall.direction)), 0.0F);
+	settle(&m, 120);
+	CHECK(shoot_down_at(&m, 10));
+	normal = neu_vec3_load(m.fall.impact_normal);
+	CHECK_LT(fabsf(neu_vec3_len(normal) - 1.0F), 1e-4F);
+	CHECK_GT(normal.y, 0.0F);
+	settle(&m, 8);
+	actor = draw(&m);
+	CHECK_EQ(actor.pose[57], normal.x);
+	CHECK_EQ(actor.pose[58], normal.y);
+	CHECK_EQ(actor.pose[59], normal.z);
+}
+
+NEU_TEST(shots_take_a_solid_robot_apart_on_the_ground)
+{
+	const struct neu_pose from = { 0, -6650, 0 };
+	const struct neu_pose at = { 0, -4300, 180000 };
+	/* The forearms, the shins, the upper arms and the head. */
+	static const u32 parts[] = { 10, 12, 4, 7, 9, 11, 2 };
+	struct neu_fighter_motion m;
+	struct neu_actor actor;
+	struct neu_actor last;
+	struct neu_vec3 middle;
+	u32 hits = 0;
+	u32 loose;
+	size_t i;
+	u32 part;
+	u16 age;
+
+	prepare();
+	strike_solid(&m, from, at, 0);
+	actor = draw(&m);
+	/* The rifle is free at once, and the rest once it has settled. */
+	CHECK_EQ(actor.pose[47], 8192.0F);
+	settle(&m, 240);
+	CHECK_EQ(neu_collapse_detached_mask(&m.fall), 0);
+	CHECK(neu_ragdoll_asleep(&m.fall.ragdoll));
+	for (i = 0; i < ARRAY_SIZE(parts); i++) {
+		age = m.fall.age;
+		loose = neu_collapse_detached_mask(&m.fall);
+		if (shoot_down_at(&m, parts[i])) {
+			hits++;
+			CHECK_EQ(m.fall.impact_age, 0);
+		}
+		settle(&m, 90);
+		/* What has come off stays off, and it never gets up again. */
+		CHECK_EQ(neu_collapse_detached_mask(&m.fall) & loose, loose);
+		CHECK_GE(m.fall.age, age);
+	}
+	CHECK_GE(hits, 5);
+	CHECK_GE(hweight32(neu_collapse_detached_mask(&m.fall)), 4);
+	settle(&m, 240);
+	CHECK(neu_ragdoll_asleep(&m.fall.ragdoll));
+
+	actor = draw(&m);
+	middle = neu_ragdoll_middle(&m.fall.ragdoll);
+	CHECK_EQ(actor.pose[4], middle.x);
+	CHECK_EQ(actor.pose[5], middle.z);
+	CHECK_EQ(actor.pose[47], 65535.0F);
+	CHECK_NE(actor.scars[2][3], -1.0F);
+	for (part = 0; part < NEU_RIG_PARTS; part++)
+		CHECK(finite_matrix(&actor.bones.parts[part]));
+	/* Nothing changes any more. */
+	age = m.fall.age;
+	settle(&m, 10);
+	CHECK_EQ(m.fall.age, age);
+	last = draw(&m);
+	CHECK_EQ(memcmp(&last.bones, &actor.bones, sizeof(actor.bones)), 0);
+}
+
 /* A robot that fell to a shot at its torso, @z from the middle of the map. */
 static void robot(struct neu_fighter_motion *motion, s32 z)
 {

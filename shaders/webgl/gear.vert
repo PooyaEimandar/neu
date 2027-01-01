@@ -394,22 +394,57 @@ void main() {
             forward=worldDir(forward);
         }
     }
-    vec3 right=normalize(cross(vec3(0,1,0),forward));
+    vec3 right=hit ? vec3(1,0,0) : normalize(cross(vec3(0,1,0),forward));
     vec3 up=cross(forward,right);
-    if(hit)right=-right; // The impact basis uses the incoming velocity.
     float angle=6.283185*(hit ? c : .125*float(id)+.077*a+vmNoise(ivec2(seed,737)));
     vec3 radial=cos(angle)*right+sin(angle)*up;
     vec3 center=origin,axis=radial;
     vec2 radius;
     float strength=exp(-age*1.46),kind=0.0;
     if(hit) {
-        axis=radial*(.7+3.15*b)+forward*(.7+2.8*a);
-        center+=id==0 ? forward*.025 : axis*t-vec3(0,4.905*t*t,0);
-        axis.y-=9.81*t;
-        if(center.y<deckHeight(center.xz)) return;
-        kind=id==0 ? 1.0 : 3.0;
-        radius=id==0 ? vec2(.24) : vec2(.013,.0029);
-        strength=id==0 ? 8.0*exp(-age*1.15) : (2.1+3.0*a)*exp(-age*.155);
+        // Contact data is frozen in world space. Use a second reference
+        // axis for nearly horizontal plates, including straight-down hits.
+        axis=vec3(cos(angle),sin(angle),0);
+        vec3 n=p[14].yzw;
+        vec3 normal=dot(n,n)>.5 ? n : forward;
+        vec3 side=normalize(cross(abs(normal.y)>.94 ? vec3(0,0,1) : vec3(0,1,0),normal));
+        vec3 fan=side*cos(angle)+cross(normal,side)*sin(angle);
+        vec3 v=impactVelocity(-forward,normal,fan,a,b);
+        bool flash=id==0, haze=id>0 && id<=3, chip=id>=4 && id<=7;
+        if(chip)v*=.58;
+        if(flash) {
+            center+=normal*.023+forward*.016;
+            radius=vec2(.163,.127);
+            strength=7.4*exp(-age*1.24);
+            kind=8.;
+        } else if(haze) {
+            center+=v*(.032*(1.-exp(-t*9.)))+vec3(0,.28*t,0);
+            radius=vec2(.078+.29*t);
+            strength=.21*(1.-smoothstep(1.,17.,age));
+            kind=12.;
+        } else {
+            center+=v*t-vec3(0,4.905*t*t,0);
+            // A single inelastic bounce. Solve from the launch time so a
+            // skipped frame cannot change the point where the spark lands.
+            float floorY=deckHeight(center.xz)+.004;
+            float energy=1.;
+            axis=v-vec3(0,9.81*t,0);
+            if(center.y<floorY) {
+                if(origin.y<floorY)return;
+                float speed=sqrt(v.y*v.y+19.62*(origin.y-floorY));
+                float dt=max(0.,t-(v.y+speed)/9.81);
+                float rise=.31*speed-4.905*dt;
+                if(rise<=0.)return;
+                center.y=floorY+rise*dt;
+                center.xz-=v.xz*(.42*dt);
+                axis=vec3(.58*v.x,rise-4.905*dt,.58*v.z);
+                energy=.44;
+            }
+            radius=vec2(.005+.007*c,.003+.003*b);
+            float fade=1.-smoothstep(4.+15.*b,6.+15.*b,age);
+            strength=fade*(chip ? .86 : energy*(3.4+4.6*a)*exp(-age*.172));
+            kind=chip ? 5. : 11.;
+        }
     } else if(smoke) {
         float spread=1.0-exp(-t*8.0);
         center+=forward*((.10+.40*b)*spread)+radial*(.022+.075*c)*spread;
@@ -449,10 +484,10 @@ void main() {
     vec2 tangent=dir.xy-dir.z*eye.xy/eye.z;
     float span=length(tangent);
     tangent=span>.0001 ? tangent/span : vec2(1,0);
-    if(hit && id!=0) radius=vec2(.013+span*.012,max(.0029,eye.z*.00054));
-    else if(!hit && spark) radius.x=max(radius.y,.0032*span);
+    if(!hit && spark) radius.x=max(radius.y,.0032*span);
     if(kind==2.0) radius.x=max(radius.y,radius.x*min(1.0,span));
-    eye.xy+=tangent*(uv.x*radius.x)+vec2(-tangent.y,tangent.x)*(uv.y*radius.y);
+    if(kind==11.)eye.xy+=sparkOffset(uv,eye,dir,age,c);
+    else eye.xy+=tangent*(uv.x*radius.x)+vec2(-tangent.y,tangent.x)*(uv.y*radius.y);
     gl_Position=projectEye(eye,camera[9].y);
     heat=vec4(kind,strength,b,age);
 }

@@ -19,6 +19,7 @@
 #include "neu/base/num.h"
 #include "neu/base/text.h"
 #include "neu/gpu/embedded.h"
+#include "neu/renderer/viewmodel/events.h"
 #include "neu/world/arena/battle.h"
 
 /* clang-format off */
@@ -774,6 +775,7 @@ u64 neu_practice_power_key(const struct neu_damage *damage)
 
 	SIP_ARRAY(&h, damage->lamps);
 	SIP_ARRAY(&h, damage->lenses);
+	SIP_ARRAY(&h, damage->openings);
 	SIP_ARRAY(&h, damage->blackouts);
 	return sip_finish(&h);
 }
@@ -788,6 +790,7 @@ u64 neu_practice_wreck_key(const struct neu_damage *damage)
 		state[i] = (u32)damage->wrecks[i].key << 8 |
 			   damage->wrecks[i].hits;
 	SIP_ARRAY(&h, state);
+	SIP_ARRAY(&h, damage->case_wear);
 	return sip_finish(&h);
 }
 
@@ -797,14 +800,22 @@ static s32 bits(float value)
 }
 
 /* The words of each monitor that was hit. */
-static void put_wrecks(s32 *glass, const struct neu_damage *damage)
+static void put_wrecks(s32 *args, const struct neu_damage *damage)
 {
+	s32 *glass = args + NEU_ARG_GLASS;
 	const struct neu_wreck *w;
 	u32 i;
 	u32 k;
 
 	for (i = 0; i < damage->n_wrecks; i++, glass += NEU_WRECK_WORDS) {
+		u32 stress = 0;
+
 		w = &damage->wrecks[i];
+		for (k = 0; k < NEU_FRACTURE_NODES; k++) {
+			const u32 level = (w->wear >> (4 * k)) & 15U;
+			stress |= ((level + 2) / 5) << (2 * k);
+		}
+		args[NEU_ARG_STRESS + i / 2] |= (s32)(stress << (16 * (i % 2)));
 		glass[0] = (s32)((u32)w->key | (u32)w->hits << 11 |
 				 (u32)w->tick << 16);
 		/* Two places of two bytes each. */
@@ -831,10 +842,11 @@ static void put_pits(s32 args[NEU_WORLD_ARGS], const struct neu_damage *damage)
 		    m->solid >= NEU_ARG_PITS - NEU_ARG_HEADS)
 			continue;
 		head = &args[NEU_ARG_HEADS + m->solid];
-		pit = &args[NEU_ARG_PITS + 3 * i];
-		pit[0] = bits((float)m->at[m->face < 2 ? 2 : 0] * 0.001F);
-		pit[1] = bits((float)m->at[1] * 0.001F);
-		pit[2] = *head | m->face << 6 | cavity.radius << 8 |
+		pit = &args[NEU_ARG_PITS + 2 * i];
+		/* Keep both signed millimetre coordinates in one word. */
+		pit[0] = (s32)((u32)(u16)m->at[m->face < 2 ? 2 : 0] |
+			       (u32)(u16)m->at[1] << 16);
+		pit[1] = *head | m->face << 6 | cavity.radius << 8 |
 			 cavity.depth << 16 | neu_impact_steel(m) << 24;
 		*head = (s32)i + 1;
 	}
@@ -895,7 +907,7 @@ void neu_practice_world_args(s32 out[NEU_WORLD_ARGS],
 	memset(out, 0, NEU_WORLD_ARGS * sizeof(*out));
 	memcpy(out, params, NEU_PARAMS * sizeof(*out));
 	memcpy(out + 96, damage->screens, sizeof(damage->screens));
-	put_wrecks(out + NEU_ARG_GLASS, damage);
+	put_wrecks(out, damage);
 	for (i = 0; i < NEU_TURBINES; i++)
 		put_rotor(out + NEU_ARG_ROTORS + 4 * i, &damage->rotors[i], i,
 			  tick);
@@ -903,7 +915,17 @@ void neu_practice_world_args(s32 out[NEU_WORLD_ARGS],
 	       sizeof(damage->blackouts));
 	memcpy(out + NEU_ARG_LAMPS, damage->lamps,
 	       NEU_WALL_WORDS * sizeof(*out));
+	memcpy(out + NEU_ARG_CASE_WEAR, damage->case_wear,
+	       sizeof(damage->case_wear));
 	memcpy(out + NEU_ARG_LENSES, damage->lenses, sizeof(damage->lenses));
+	for (i = 0; i < NEU_LENS_BYTES; i++) {
+		const u8 mask = damage->openings[i];
+
+		if (mask && (mask & (mask - 1))) {
+			((u8 *)(out + NEU_ARG_LENSES))[i] = mask;
+			out[NEU_ARG_TORN + i / 32] |= (s32)BIT(i % 32);
+		}
+	}
 	memcpy(out + NEU_ARG_BANKS, damage->lamps + NEU_WALL_WORDS,
 	       (NEU_LAMP_WORDS - NEU_WALL_WORDS) * sizeof(*out));
 	for (i = 0; i < NEU_LAMP_WORDS; i++)

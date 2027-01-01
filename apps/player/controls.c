@@ -1,5 +1,15 @@
 #include "controls.h"
 
+void player_physics_record(struct player_physics_time *time, double seconds)
+{
+	time->seconds += seconds;
+	if (++time->ticks == 10) {
+		time->ms = time->seconds * 1000.0 / time->ticks;
+		time->seconds = 0.0;
+		time->ticks = 0;
+	}
+}
+
 static double at(const struct player_metrics *metrics, size_t index)
 {
 	return metrics->times[neu_ring_slot(metrics->ring,

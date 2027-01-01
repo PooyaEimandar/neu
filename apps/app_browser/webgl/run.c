@@ -186,6 +186,7 @@ static void refresh(void *ctx, double now)
 		       m->last_frame * 1000.0 - start);
 	}
 	player_metrics_presented(NULL, &m->metrics, m->last_frame, NULL);
+	m->metrics.physics_ms = s->physics.ms;
 	player_hud_counters(&m->hud, &m->metrics, m->last_frame);
 	s->dirty = false;
 	if (!m->shown) {

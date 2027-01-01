@@ -3,6 +3,7 @@
 layout(location=0) in vec4 hitAge;
 layout(location=1) in vec4 wall;
 layout(location=2) in vec4 info;
+layout(location=3) in vec4 response;
 uniform vec4 boundsTable[42], heights[11];
 uniform vec4 p[15];
 uniform bool mirrored;
@@ -28,7 +29,22 @@ void main() {
     const int contacts=48*6;
     bool shadow=vid<contacts;
     int k=shadow?vid/6:(vid-contacts)/36;
+    bool lamp=loose && !monitor && !rotor;
+    bool chip=lamp && info.z>=8.;
+    float node=chip?info.z-8.:info.z;
+    int section=0;
     int id=int(wall.w);
+    if(lamp){
+        if(chip)k+=12;
+        section=chip?int(node):k==0?int(node+.5):(k-1)%8;
+    }
+    if(monitor){
+        // Distinct shards sample the hit cell and its horizontal and vertical neighbours.
+        k+=int(info.z);
+        int side=id%4;
+        int adjacent=(side==3 || (side>0 && k%2==0))?id-1:id+1;
+        section=k%3==0?id:k%3==1?adjacent:(id^4);
+    }
     vec4 bounds=boundsTable[id];
     float height=heights[id/4][id%4];
     vec2 mid=(bounds.xy+bounds.zw)*.5;
@@ -63,8 +79,9 @@ void main() {
         // Thin diffuser splinters, bent clips and the two snapped end pieces.
         vec3 normal=wall.xyz;
         vec3 tangent=vec3(0.0);
-        tangent[int(info.y)]=info.z;
-        center=hit+normal*(.046+.019*c)+tangent*((b-.5)*.135);
+        tangent[int(info.y)]=1.;
+        float shift=lamp?(float(section)-node)*.024+(b-.5)*.017:(b-.5)*.135;
+        center=hit+normal*(.046+.019*c)+tangent*shift;
         halfBox=k<2?vec3(.047+.032*a,.0035,.023):
             vec3(.007+.026*a,.0014+.001*c,.003+.012*b);
         tilt=1.57*(1.-abs(normal.y));
@@ -74,6 +91,8 @@ void main() {
             // Sheets and slivers of dark glass, torn white diffuser and
             // chips of circuit board, from all over the hole.
             center+=tangent*((b-.5)*.11)+vec3(0.0,(a-.5)*.17,0.0);
+            center+=tangent*((float(section%4)-float(id%4))*.048)
+                   +vec3(0,(float(section/4)-float(id/4))*.073,0);
             halfBox=k<4?vec3(.022+.036*a,.0017,.014+.024*c):
                 vec3(.005+.024*a*a,.0012+.001*c,.003+.014*b);
             base=k%6==1?vec3(.03,.115,.06):k%6==3?vec3(.50,.55,.58):vec3(.045,.055,.072);
@@ -109,17 +128,29 @@ void main() {
         halfBox=vec3(.032+.065*b,.012,.019+.038*c);
         base=k%4==0?vec3(.48,.18,.01):vec3(.23,.251,.26);
     }
-    // One strip remains attached to a bent clip for half a second.
+    // The eight responses are in the same order as fracture.c. Read the
+    // nearest corner, diffuser section or LCD cell before moving any of the pieces.
+    float energy=.5;
+    if(!rotor){
+        if(!loose)section=(center.x>mid.x?1:0)+(center.z>mid.y?2:0)+(center.y>=height*.5?4:0);
+        int pairCode=int(response[section/2]);
+        energy=float((pairCode>>((section&1)*8))&255)/255.;
+        // The loaded side releases first. Keep the delay short enough
+        // that a player can move through the opening immediately.
+        t=max(0.,t-(loose?.065:.115)*(1.-min(1.,energy*1.6)));
+    }
+    // One strip remains attached until the bent clip gives way.
     // Compute the release pose at the same tick for every observer, then
     // integrate its free fall from there, like the other fragments.
-    bool strip=loose && !monitor && !rotor && k==0;
+    bool strip=lamp && k==0;
     vec3 hinge=vec3(0.0);
     if(strip){
         vec3 outward=wall.xyz;
         vec3 along=vec3(0.0);
-        along[int(info.y)]=info.z;
+        along[int(info.y)]=info.z>3.5?-1.:1.;
         bool upright=abs(along.y)>.5;
-        float elapsed=min(t,.54);
+        float release=.68-.4*energy;
+        float elapsed=min(t,release);
         float swing=1.37*(1.-cos(11.*elapsed)*exp(-4.2*elapsed));
         vec3 horizontal=upright?outward:along;
         float angle=upright?1.56-.68*sin(8.*elapsed)*exp(-1.7*elapsed):swing;
@@ -132,12 +163,14 @@ void main() {
         center=pivot+debrisRotate(vec3(halfBox.x,0.0,0.0),hinge);
         if(!upright)center+=outward*.022*sin(elapsed*5.);
         base=vec3(.38,.49,.54);
-        t=max(0.,t-.54);
+        t=max(0.,t-release);
     }
     vec3 rest=center,turn=vec3(tilt,0.0,yaw);
     float impulse=1./(.5+distance(hit,center));
     float speed=(.18+.61*a)*impulse+(k>=32?1.67:0.0);
     if(loose)speed=.12+1.41*c+1.54*wall.y;
+    if(!loose)speed=speed*(.55+.9*energy)+.68*energy;
+    if(lamp || monitor)speed+=.82*(energy-.5);
     if(strip)speed=-.34;
     float drop=max(.003,center.y-halfBox.y-deckHeight(center.xz));
     float flight=(speed+sqrt(speed*speed+19.62*drop))/9.81;
@@ -147,17 +180,21 @@ void main() {
     float rebound=max(0.,after*(.61+.43*b-4.905*after));
     vec2 kick=(vec2(a,c)-.5)*1.63-.17*wall.xz;
     vec2 drift=kick*(.39+.33*impulse)*(k>=32?2.36:1.0);
+    if(!loose)drift=drift*(.58+energy)+(center.xz-mid)*(.14+.28*energy);
     vec2 target=clamp(center.xz+drift,bounds.xy-.29,bounds.zw+.29);
     if(loose){
         vec2 normal=wall.xz;
         vec2 spray=(vec2(a,c)-.5)*(k<2?.86:2.26);
+        if(lamp || monitor)spray*=.55+.78*energy;
         target=center.xz+spray+normal*(.25+.92*b-dot(spray,normal));
+        if(lamp || monitor)target+=normal*(.38*(energy-.5));
     }
     center.xz=mix(center.xz,target,u*(1.25-.25*u));
     vec3 angle=vec3(mix(tilt,(c-.5)*.17,settle)+(b-.5)*2.89*u*(1.0-u),
                         (a-.5)*(.25*settle+2.4*u*(1.0-u)),
                         yaw+(b-.5)*3.65*u+rebound*3.8);
     if(loose)angle+=vec3(19.*a,21.*b,14.*c)*u*(1.-u);
+    if(!rotor)angle.y+=(a-.5)*12.*energy*u*(1.-u);
     if(strip)angle=mix(hinge,vec3(.04,.07,yaw+.83),settle)+vec3(4.,.75,4.)*u*(1.-u);
     // Project all three half axes on the ground normal so even an inclined
     // plate comes to rest on an edge, without sinking into the concrete.

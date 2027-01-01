@@ -270,6 +270,11 @@ inline BayLight yardLight(Ray r,Hit h,constant float4 *p,texture2d<float> map,
     }else if(kit){
         BoxFace face=boxFace(h,x);
         s=boxSurface(face,h,x,band,aa);
+        if(yardCargo[face.id]!=0){
+            int i=face.id<4?face.id-2:face.id-34;
+            uint wear=as_type<uint>(p[251+i/4][i%4]);
+            s.tint*=caseFinish(x,yardBoxes[face.id],wear,aa);
+        }
         box=boxSpot(face,h,x,layer);
     }else{
         int id=h.id-32;

@@ -29,7 +29,7 @@ class Training(unittest.TestCase):
             train.train()
         jobs = [call.args[0].trainer for call in run.call_args_list]
         self.assertEqual(jobs, ["material", "spatial", "radiance", "temporal", "memory",
-                                "gait", "caster", "gear", "bots", "upscale"])
+                                "gait", "ragdoll", "fracture", "caster", "gear", "bots", "upscale"])
 
     def test_legacy_model_is_reused_and_incomplete_runs_are_protected(self):
         light = self.arena / "frontline-light-01/light.nfl"
@@ -59,7 +59,7 @@ class Training(unittest.TestCase):
         root = self.arena.parent / "captures"
         with patch.dict(os.environ, NEU_CAPTURES=str(root)), patch("builtins.print") as log:
             jobs = pipeline.pending(linux=True)
-            self.assertEqual([j.trainer for j in jobs], ["material", "spatial", "gait", "bots"])
+            self.assertEqual([j.trainer for j in jobs], ["material", "spatial", "gait", "ragdoll", "fracture", "bots"])
             self.assertEqual(log.call_count, 6)
             with self.assertRaisesRegex(SystemExit, "validation.f16"):
                 pipeline.pending(linux=True, only="temporal")

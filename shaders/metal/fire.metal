@@ -21,6 +21,23 @@ inline float3 toEyeDir(float3 d,constant float4 *p) {
     float f=dot(d.xz,p[0].zw);
     return float3(d.x*p[0].w-d.z*p[0].z,d.y*p[3].y-f*p[3].x,d.y*p[3].x+f*p[3].y);
 }
+// Glancing hits carry momentum along the plate. The normal component
+// throws fragments clear of it, even for a perpendicular shot.
+inline float3 impactVelocity(float3 incoming,float3 normal,float3 radial,float a,float b) {
+    float3 skim=incoming-normal*dot(incoming,normal);
+    return radial*(.75f+3.7f*b*b)+normal*(.6f+2.55f*a)+skim*(1.4f+3.1f*b);
+}
+
+// Make the streak follow the projected velocity. The bright end points
+// forward. A spark travelling towards the eye collapses to a small dot.
+inline float2 sparkOffset(float2 uv,float3 eye,float3 velocity,float age,float seed) {
+    float2 tangent=velocity.xy-eye.xy*(velocity.z/eye.z);
+    float speed=length(tangent);
+    float2 axis=speed>.0001f ? tangent/speed : float2(1.f,0.f);
+    float width=max(.003f+.002f*seed,eye.z*.00082f);
+    float trail=min(.115f,speed*(.006f+.006f*seed)*min(1.f,(age+.47f)*.55f));
+    return axis*(uv.x*(width+trail)-trail*.54f)+float2(-axis.y,axis.x)*(uv.y*width);
+}
 vertex FireOut fireVertex(uint vid [[vertex_id]],constant float4 *p [[buffer(1)]],
                           constant float4 *shot [[buffer(3)]]) {
     constexpr float2 quad[]={{-1,-1},{1,-1},{-1,1},{-1,1},{1,-1},{1,1}};
@@ -118,12 +135,15 @@ vertex FireOut fireVertex(uint vid [[vertex_id]],constant float4 *p [[buffer(1)]
         bool chip=!dust && id>=3 && (breach || id<(electric?19:glass?32:steel?10:29));
         if(age>(flash?(electric?7.f:2.f):(breach?39.f:23.f)*(b*.46f+.54f)))return o;
         float phi=6.283185f*c;
-        float3 axis=side*cos(phi)+up*sin(phi);
-        float3 v=axis*(.7f+3.1f*b)+normal*(.37f+1.74f*a);
-        if((steel || electric) && !chip && !dust)v*=1.38f;
-        if(breach)v+=float3(0,2.23f,0);
+        float3 radial=side*cos(phi)+up*sin(phi);
+        float3 path=origin-shot[13].xyz;
+        float3 incoming=path/max(length(path),.0001f);
+        float3 v=impactVelocity(incoming,normal,radial,a,b);
+        if(chip || dust)v*=(steel || glass) ? .79f : .60f;
+        if(breach)v.y+=2.23f;
         float3 center=origin+(electric?.047f:0.f)*normal;
-        if(!flash)center+=dust?v*t*.28f+float3(0,.33f*t,0):v*t-float3(0,4.905f*t*t,0);
+        if(dust)center+=v*(.057f*(1.f-exp(-t*6.f)))+float3(0,.33f*t,0);
+        else if(!flash)center+=v*t-float3(0,4.905f*t*t,0);
         if(breach && chip)center+=float3((a-.5f)*.61f,b*.36f,(c-.5f)*.75f);
         // Shards lose energy on their first bounce. Project the floor
         // contact analytically, preserving the trajectory across skipped ticks.
@@ -138,17 +158,19 @@ vertex FireOut fireVertex(uint vid [[vertex_id]],constant float4 *p [[buffer(1)]
         float3 eye=toEyeDir(center-camera,p);
         if(eye.z<.08f)return o;
         float2 size=flash?float2(.105f):dust?float2((.043f+.32f*t)*(breach?3.4f:1.f)):
-            chip?float2(.004f+.011f*c,.002f+.006f*b)*(breach?1.65f:1.f):float2(.032f,.0024f);
-        if(electric && !dust && !chip){
-            if(flash)size=float2(.26f,.19f);
+            float2(.004f+.011f*c,.002f+.006f*b)*(breach?1.65f:1.f);
+        if(!flash && !dust && !chip) {
             float3 dir=toEyeDir(v-float3(0,9.81f*t,0),p);
-            float2 tangent=dir.xy-eye.xy*(dir.z/eye.z);
-            eye.xy+=rotate2(uv*size,atan2(tangent.y,tangent.x));
-        }else eye.xy+=rotate2(uv*size,phi+t*(16*a-8));
+            eye.xy+=sparkOffset(uv,eye,dir,age,c);
+        } else {
+            if(electric && flash)size=float2(.26f,.19f);
+            eye.xy+=rotate2(uv*size,phi+t*(16.f*a-8.f));
+        }
         o.position=float4(eye.xy/field,eye.z-.05f,eye.z);
         o.distance=length(eye);
-        o.style=float3(flash?1.f:dust?0.f:chip?(glass?6.f:5.f):3.f,
-            flash?(electric?8.f:4.f)*exp(-2.f*age):dust?(breach?.68f:.25f)*exp(-4*t):chip?.89f:1.72f*exp(-.23f*age),b);
+        o.style=float3(flash?8.f:dust?12.f:chip?(glass?6.f:5.f):11.f,
+            flash?(steel?5.4f:2.4f)*exp(-1.65f*age):dust?(breach?.68f:.32f)*exp(-4.f*t):
+            chip?.89f:(steel?4.6f:1.5f)*exp(-.20f*age),b);
         if(electric && !dust && !chip){
             o.style.x=flash?9.f:10.f;
             o.style.y=flash?10.f*exp(-age*1.26f)+3.7f*exp(-abs(age-4.f)*1.75f):
@@ -158,32 +180,69 @@ vertex FireOut fireVertex(uint vid [[vertex_id]],constant float4 *p [[buffer(1)]
         return o;
     }
     if(shot[15].y<0){
-        // Fragments leave the point of contact in world space. Short, hot
-        // streaks cool as gravity pulls them down. No muzzle smoke here.
+        if(age>(id==0?3.f:6.f+15.f*b))return o;
         float3 origin=shot[11].xyz;
-        float3 incoming=shot[12].xyz;
         if(kilnOccluded(camera,origin,p))return o;
-        float3 u=normalize(cross(float3(0,1,0),incoming)),v=cross(incoming,u);
+        float3 forward=-shot[12].xyz;
         float angle=6.283185f*c;
-        float3 velocity=(u*cos(angle)+v*sin(angle))*(.7f+3.15f*b)-incoming*(.7f+2.8f*a);
-        float3 center=origin+velocity*t-float3(0,4.905f*t*t,0);
-        bool flash=id==0;
-        if(flash)center=origin-incoming*.025f;
-        if(age>(flash?3.f:6.f+15.f*b) || center.y<deckHeight(center.xz)
-           || kilnOccluded(camera,center,p)||kilnOccluded(origin,center,p))return o;
+        float3 center=origin, axis=float3(cos(angle),sin(angle),0);
+        float2 radius;
+        float strength,kind;
+        // Contact data is frozen in world space. Use a second reference
+        // axis for nearly horizontal plates, including straight-down hits.
+        float3 n=shot[14].yzw;
+        float3 normal=dot(n,n)>.5f ? n : forward;
+        float3 side=normalize(cross(abs(normal.y)>.94f ? float3(0,0,1) : float3(0,1,0),normal));
+        float3 fan=side*cos(angle)+cross(normal,side)*sin(angle);
+        float3 v=impactVelocity(-forward,normal,fan,a,b);
+        bool flash=id==0, haze=id>0 && id<=3, chip=id>=4 && id<=7;
+        if(chip)v*=.58f;
+        if(flash) {
+            center+=normal*.023f+forward*.016f;
+            radius=float2(.163f,.127f);
+            strength=7.4f*exp(-age*1.24f);
+            kind=8.f;
+        } else if(haze) {
+            center+=v*(.032f*(1.f-exp(-t*9.f)))+float3(0,.28f*t,0);
+            radius=float2(.078f+.29f*t);
+            strength=.21f*(1.f-smoothstep(1.f,17.f,age));
+            kind=12.f;
+        } else {
+            center+=v*t-float3(0,4.905f*t*t,0);
+            // A single inelastic bounce. Solve from the launch time so a
+            // skipped frame cannot change the point where the spark lands.
+            float floorY=deckHeight(center.xz)+.004f;
+            float energy=1.f;
+            axis=v-float3(0,9.81f*t,0);
+            if(center.y<floorY) {
+                if(origin.y<floorY)return o;
+                float speed=sqrt(v.y*v.y+19.62f*(origin.y-floorY));
+                float dt=max(0.f,t-(v.y+speed)/9.81f);
+                float rise=.31f*speed-4.905f*dt;
+                if(rise<=0.f)return o;
+                center.y=floorY+rise*dt;
+                center.xz-=v.xz*(.42f*dt);
+                axis=float3(.58f*v.x,rise-4.905f*dt,.58f*v.z);
+                energy=.44f;
+            }
+            radius=float2(.005f+.007f*c,.003f+.003f*b);
+            float fade=1.f-smoothstep(4.f+15.f*b,6.f+15.f*b,age);
+            strength=fade*(chip ? .86f : energy*(3.4f+4.6f*a)*exp(-age*.172f));
+            kind=chip ? 5.f : 11.f;
+        }
+        if(kilnOccluded(camera,center,p)||kilnOccluded(origin,center,p))return o;
         float3 eye=toEyeDir(center-camera,p);
         if(eye.z<.08f)return o;
-        float3 d=toEyeDir(velocity-float3(0,9.81f*t,0),p);
-        float2 tangent=d.xy-d.z*eye.xy/eye.z;
-        float2 axis=tangent/max(.00001f,length(tangent));
+        float3 dir=toEyeDir(axis,p);
+        float2 tangent=dir.xy-dir.z*eye.xy/eye.z;
+        float span=length(tangent);
+        tangent=span>.0001f?tangent/span:float2(1,0);
         float2 uv=quad[vid%6];
-        float width=max(.0029f,eye.z*.00054f);
-        float2 radius=flash?float2(.24f):float2(.013f+length(tangent)*.012f,width);
-        eye.xy+=(axis*(uv.x*radius.x)+float2(-axis.y,axis.x)*(uv.y*radius.y));
+        if(kind==11.f)eye.xy+=sparkOffset(uv,eye,dir,age,c);
+        else eye.xy+=tangent*(uv.x*radius.x)+float2(-tangent.y,tangent.x)*(uv.y*radius.y);
         float zoom=1-.24f*smoothstep(0.f,1.f,p[9].y);
         o.position=float4(eye.xy/(float2(.76f,.4275f)*zoom),eye.z-.05f,eye.z);
-        float energy=flash?8.f*exp(-age*1.15f):(2.1f+3.f*a)*exp(-age*.155f);
-        o.style=float3(flash?1.f:3.f,energy,b);
+        o.style=float3(kind,strength,b);
         o.uv=uv;
         return o;
     }
@@ -276,6 +335,8 @@ fragment half4 fireFragment(FireOut in [[stage_in]],texture2d<float> map [[textu
         uint2 px=min(uint2(in.position.xy*NEU_WORLD_PER_OUTPUT),uint2(NEU_WORLD_LAST_X,NEU_WORLD_LAST_Y));
         float depth=float(scene[px.x+px.y*NEU_WORLD_W].w);
         if(in.distance>depth+.016f+.003f*depth)discard_fragment();
+        if(kind==8)power*=smoothstep(-.016f-.003f*depth,.019f,depth-in.distance);
+        if(kind==12)power*=smoothstep(-.006f,.068f,depth-in.distance);
         // Nothing of a mark hangs in the air past the edge of a box.
         if((kind==4 || kind==7) && depth>in.distance+.14f+.02f*depth)discard_fragment();
     }
@@ -333,6 +394,20 @@ fragment half4 fireFragment(FireOut in [[stage_in]],texture2d<float> map [[textu
         float core=kind==9?edge*edge/(1.f+19.f*r2):edge*saturate(1.f-abs(q.y)*1.35f);
         return half4(half3(mix(float3(.16f,.52f,1.f),float3(1.f),core)*power*core),0.h);
     }
+    if(kind==8.f) {
+        // The contact is hotter than the short, uneven flare around it.
+        float flare=max(0.f,1.f-abs(q.y+.17f*q.x)*10.f)*(1.f+.55f*q.x);
+        float core=edge*edge/(1.f+33.f*r2);
+        float light=power*(core+.24f*flare*flare*edge);
+        return half4(half3(mix(float3(1.f,.20f,.023f),float3(1.f,.88f,.64f),edge*edge*edge)*light),0.h);
+    }
+    if(kind==11.f) {
+        float across=q.y*(1.8f-.7f*q.x);
+        float core=max(0.f,1.f-across*across)*edge*(.7f+.65f*q.x);
+        float heat=saturate((.65f+.35f*q.x)*exp(-.095f*in.age));
+        float3 hot=mix(float3(1.f,.115f,.009f),float3(1.f,.88f,.53f),heat);
+        return half4(half3(hot*power*(core*core+.11f*edge*edge)),0.h);
+    }
     if(kind==1) return half4(half3(float3(.93f,.27f,.037f)*power*edge*edge/(1+17*r2)),0.h);
     if(kind==3) {
         float d=abs(q.y)*(1.5f-.4f*q.x);
@@ -346,6 +421,10 @@ fragment half4 fireFragment(FireOut in [[stage_in]],texture2d<float> map [[textu
                        +.14f*map.sample(noise,uv*.0033f,level(0)).r
                        +.06f*map.sample(noise,uv*.008f,level(0)).g-.235f;
     float gas=saturate(edge+n*1.62f-.19f)*edge;
+    if(kind==12) {
+        float3 shade=float3(.24f,.22f,.19f)+float3(.64f,.32f,.10f)*exp(-in.age*.73f);
+        return half4(half3(shade*power*gas),half(power*gas));
+    }
     if(kind==0) {
         float alpha=power*gas;
         float3 shade=float3(.34f,.38f,.42f)*(.82f+n)+float3(2.8f,.75f,.13f)*exp(-in.age*1.12f);

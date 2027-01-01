@@ -90,5 +90,8 @@ void main(){
         color=particleOutput(vec4(light*paint*a.a,a.a));
         return;
     }
-    color=particleOutput(particle(uv,style,age));
+    // Soften dust where it meets geometry. Keep hard fragments crisp.
+    float fade=kind==12 ? smoothstep(-.006,.068,depth-rangeToEye) : 1.;
+    if(kind==8)fade=smoothstep(-.016-.003*depth,.019,depth-rangeToEye);
+    color=particleOutput(particle(uv,style,age)*fade);
 }

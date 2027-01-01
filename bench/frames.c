@@ -189,7 +189,7 @@ static void pose_fighter(struct session *s, u32 i, struct neu_pose old,
 
 	if (round->eliminated_by[i] != NEU_NOBODY) {
 		neu_round_view(&view, round, round->eliminated_by[i], i);
-		neu_fighters_hit(&s->poses[i], old, &view);
+		neu_fighters_hit_solid(&s->poses[i], old, &view);
 	} else if (!fighter->alive) {
 		neu_fighters_settle_with_cover(&s->poses[i], round->open,
 					       round->damage.broken);

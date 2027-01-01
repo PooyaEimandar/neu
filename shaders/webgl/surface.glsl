@@ -597,14 +597,15 @@ void lampFinish(inout Channel s,Strip strip,vec3 tint,vec2 view,float facing,
         uint bits=uint(lenses[address/16u][(address/4u)%4u]);
         uint code=(bits>>(8u*(address%4u)))&255u;
         if(code!=0u){
-            float impact=clamp((float(code)-128.)*.014,.102-L,L-.102);
+            bool multi=(torn[address/128u][(address/32u)%4u]&(1u<<(address%32u)))!=0u;
+            float impact=tearCentre(code,q.x,L,multi);
             vec2 v=q-vec2(impact,0);
             // A torn opening in the opal cover exposes the recessed LED rail.
             // Offset the rail independently as the eye moves past the hole.
-            float noise=hash21(vec2(float(address),float(code)));
+            float noise=hash21(vec2(float(address),impact));
             float wave=sin(v.y*132.+17.*noise)+.43*sin(v.y*391.-4.*noise);
             wave+=.23*sin(876.*v.y+noise*31.)*(1.-smoothstep(.001,.004,aa));
-            float split=abs(v.x+.025*wave)-(.18+noise*.095)+abs(v.y)*.64;
+            float split=abs(v.x+.025*wave)-(max(.18,.16*L)+noise*.095)+abs(v.y)*.64;
             float ridge=abs(q.y)-lens;
             float gap=max(max(split,ridge),.064-cap);
             float edgeAA=max(.001,aa);

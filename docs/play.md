@@ -13,6 +13,8 @@ The game also runs [in a web page](browser.md), with the same modes and models.
 
 **Frame rate and V-Sync.** In Options, click **30** or **60** to change the rendering target before playing or while paused. Native apps also offer **No Sync** to remove the frame limit. Set **V-Sync** independently to **On** for display synchronization or **Off** for immediate presentation. For fully uncapped native rendering choose **No Sync** and **Off**. Browser V-Sync always reads **On - Locked**. The simulation stays at 60 Hz. These settings last for the session, including new rounds.
 
+**Physics time.** **PHYS** beside FPS shows the CPU time spent on falling and fallen robots per simulation tick, in milliseconds. It includes starting falls, testing shots against bodies and settling the pieces. The average covers ten ticks, including idle ticks. It excludes bot decisions, networking and rendering.
+
 **Choosing a mode.** In **Options**, pick a mode with **0**, **1** or **2** and press **Return** to play. **Esc** returns to the menu. Without a mode flag the player starts in Neural Shading.
 
 | Mode | Renderer |
@@ -34,6 +36,12 @@ The keys also work during a match, and the round goes on. **0** turns the networ
 **Controls.** WASD to move, hold **C** to crouch and move at half speed, mouse to aim, right-click to toggle zoom, left-click to fire in either view, **R** to reload, **N** for a new round, **G** to step through the render-layer inspector. In Neural Radiance, **H** toggles scene memory and **Y** temporal filtering.
 
 Press **P** during play to freeze all NPCs on both teams. Press it again to resume. Human players can still move and shoot, frozen NPCs can take hits, and the round clock continues. Only the LAN host can toggle this. A new round unfreezes everyone.
+
+In local matches, follow-up shots can break more joints on a fallen robot. Loose pieces move independently and can stop shots. You can still walk through them. Multiplayer keeps the previous fall behaviour with one detachable limb.
+
+Four hits break a freight case and open the space it occupied. Breaking a case under a fallen robot lets the supported parts drop. A single hit can shatter a lamp. Where the shot lands and the angle it comes from affect how the panels scatter and how long the broken lamp strip hangs from its clip.
+
+The first hit on an LCD cracks and freezes its picture, the second cuts the picture out, and further hits knock out smaller pieces of glass.
 
 The two turbines in the east hall can be disabled separately. A shot through the grille tears the wires and shears off a blade. A second hit or a single hit to the hub cuts power, breaks the center plate and exposes the motor. The damaged rotor coasts to a stop as fragments fall to the floor. The housing stays solid.
 

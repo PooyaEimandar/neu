@@ -148,16 +148,18 @@ static __always_inline bool crosses_any(const struct four_rays *ray,
  * The first of the triangles of @part that @ray crosses at @from or beyond and
  * before @end, which becomes that distance.
  */
-static bool nearest_in(float *end, const struct neu_armor *armor,
-		       const struct neu_armor_part *part,
-		       const struct local_ray *ray, float from)
+static const struct neu_triangle *nearest_in(float *end,
+					     const struct neu_armor *armor,
+					     const struct neu_armor_part *part,
+					     const struct local_ray *ray,
+					     float from)
 {
 	const struct four_rays rays = {
 		.origin = neu_four_splat(ray->origin),
 		.dir = neu_four_splat(ray->dir),
 	};
 	const struct neu_triangle *t;
-	bool found = false;
+	const struct neu_triangle *found = NULL;
 	float at;
 	u32 next;
 	u32 n;
@@ -173,10 +175,31 @@ static bool nearest_in(float *end, const struct neu_armor *armor,
 			    !(at >= from && at < *end))
 				continue;
 			*end = at;
-			found = true;
+			found = &t[i];
 		}
 	}
 	return found;
+}
+
+/* Freeze the struck face before the plate rotates or comes off. */
+static struct neu_vec3 plate_normal(const struct neu_triangle *triangle,
+				    const struct neu_matrix *pose,
+				    struct neu_vec3 incoming)
+{
+	const struct neu_vec3 a = neu_vec3_load(triangle->points[0]);
+	const struct neu_vec3 b = neu_vec3_load(triangle->points[1]);
+	const struct neu_vec3 c = neu_vec3_load(triangle->points[2]);
+	const struct neu_vec3 n = neu_vec3_unit(
+		neu_vec3_cross(neu_vec3_sub(b, a), neu_vec3_sub(c, a)));
+	struct neu_vec3 world = {
+		neu_vec3_dot(neu_vec3_load(pose->rows[0]), n),
+		neu_vec3_dot(neu_vec3_load(pose->rows[1]), n),
+		neu_vec3_dot(neu_vec3_load(pose->rows[2]), n),
+	};
+
+	if (neu_vec3_dot(world, incoming) > 0.0F)
+		world = neu_vec3_scale(world, -1.0F);
+	return world;
 }
 
 /* Whether @ray meets the bounds of @part, a little widened, before @end. */
@@ -287,6 +310,7 @@ bool neu_armor_trace(struct neu_armor_hit *hit, const struct neu_armor *armor,
 	const struct neu_vec3 origin = neu_vec3_load(ray->origin);
 	const struct neu_vec3 dir = neu_vec3_load(ray->direction);
 	const struct neu_armor_part *part;
+	const struct neu_triangle *triangle;
 	struct neu_palette palette;
 	struct local_ray local;
 	float nearest = ray->range;
@@ -299,10 +323,14 @@ bool neu_armor_trace(struct neu_armor_hit *hit, const struct neu_armor *armor,
 		if (part->start >= part->end)
 			continue;
 		local = to_local(&palette.parts[joint], origin, dir);
-		if (!overlaps(part, &local, nearest) ||
-		    !nearest_in(&nearest, armor, part, &local, ahead))
+		if (!overlaps(part, &local, nearest))
+			continue;
+		triangle = nearest_in(&nearest, armor, part, &local, ahead);
+		if (!triangle)
 			continue;
 		found = true;
+		hit->normal =
+			plate_normal(triangle, &palette.parts[joint], dir);
 		set_contact(hit->local,
 			    neu_vec3_add_scaled(local.origin, local.dir,
 						nearest),
@@ -412,6 +440,7 @@ void neu_collapse_strike_armor(struct neu_collapse *body,
 {
 	const struct neu_vec3 origin = neu_vec3_load(body->impact);
 	const struct neu_vec3 dir = neu_vec3_load(body->direction);
+	const struct neu_triangle *triangle;
 	struct local_ray rays[NEU_RIG_PARTS];
 	struct neu_palette palette;
 	float nearest = HUGE_VALF;
@@ -420,12 +449,18 @@ void neu_collapse_strike_armor(struct neu_collapse *body,
 
 	if (body->age != 0 || body->has_loose)
 		return;
+	/* A live hit can fall back to a nearby corner without a face. */
+	neu_vec3_store(body->impact_normal, neu_vec3_scale(dir, -1.0F));
 	neu_collapse_palette(&palette, body);
 	for (joint = 0; joint < NEU_RIG_PARTS; joint++) {
 		rays[joint] = to_local(&palette.parts[joint], origin, dir);
-		if (!nearest_in(&nearest, mesh, &mesh->parts[joint],
-				&rays[joint], REACH_BACK))
+		triangle = nearest_in(&nearest, mesh, &mesh->parts[joint],
+				      &rays[joint], REACH_BACK);
+		if (!triangle)
 			continue;
+		neu_vec3_store(body->impact_normal,
+			       plate_normal(triangle, &palette.parts[joint],
+					    dir));
 		set_contact(body->armor,
 			    neu_vec3_add_scaled(rays[joint].origin,
 						rays[joint].dir, nearest),
@@ -522,9 +557,15 @@ void neu_collapse_react(struct neu_collapse *body,
 	memcpy(body->armor, hit->local, sizeof(body->armor));
 	neu_vec3_store(body->impact, hit->position);
 	neu_vec3_store(body->direction, hit->direction);
+	neu_vec3_store(body->impact_normal, hit->normal);
 	body->impact_age = 0;
 	if (joint >= NEU_RIG_PARTS)
 		return;
+	if (body->solid) {
+		neu_ragdoll_strike(&body->ragdoll, joint, hit->position,
+				   hit->direction);
+		return;
+	}
 	if (body->has_loose) {
 		if (body->loose.mask & BIT(joint)) {
 			neu_limb_kick(&body->loose, hit->position,

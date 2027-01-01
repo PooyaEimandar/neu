@@ -4,9 +4,11 @@ neu_test_executable(neu_render_tests LIBS neu::render SOURCES
   collapse_test.c
   fighter_test.c
   fighter/gait_test.c
+  fracture_test.c
   light_test.c
   materials_test.c
   mesh_test.c
+  ragdoll_test.c
   response_test.c
   weapon_test.c
 )

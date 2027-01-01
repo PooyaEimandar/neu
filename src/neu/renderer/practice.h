@@ -142,9 +142,6 @@ void neu_renderer_pose_params(float out[NEU_PARAMS],
 			      const struct neu_fighter_motion *motion,
 			      float walk, float aim);
 
-/* Fragments of a shattered case. */
-enum { NEU_CASE_PIECES = 48 };
-
 /*
  * The sources below are new text, which the caller frees with free().
  *
@@ -169,7 +166,7 @@ const enum neu_kernel *neu_practice_kernels(size_t *nr);
 
 /* Changes whenever a lamp circuit, a lens or a blackout changes. */
 u64 neu_practice_power_key(const struct neu_damage *damage);
-/* Changes with every hit that breaks more of a monitor. */
+/* Changes when a monitor breaks further or a case takes damage. */
 u64 neu_practice_wreck_key(const struct neu_damage *damage);
 
 /* What the world passes are told. neu/render/params.h has the offsets. */
