@@ -111,12 +111,9 @@ jobs:
         id: deployment
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
-      - name: Verify the public game and version on both channels
-        id: verify
-        env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: python3 tools/pages.py verify build/pages "$PAGE_URL"
-      - name: Save the verified site for the next deployment
+      # The new site is already live, even if the check below fails. Save it now,
+      # or the next nightly would restore the previous stable build.
+      - name: Save the deployed site for the next deployment
         id: save
         run: |
           commit=$(git rev-parse HEAD)
@@ -124,10 +121,19 @@ jobs:
           cd build/previous
           git add -f -- .
           if ! git diff --cached --quiet; then
-            git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-              commit -m "Publish $commit"
-            git push origin HEAD:refs/heads/neu-pages
+            # Replace the branch with one commit. Each build adds about 40 MB,
+            # and a clone would download every one of them.
+            previous=$(git rev-parse --quiet --verify HEAD || true)
+            tree=$(git write-tree)
+            site=$(git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              commit-tree "$tree" -m "Publish $commit")
+            git push --force-with-lease="refs/heads/neu-pages:$previous" origin "$site:refs/heads/neu-pages"
           fi
+      - name: Verify the public game and version on both channels
+        id: verify
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: python3 tools/pages.py verify build/pages "$PAGE_URL"
 
   release:
     name: Publish GitHub Release

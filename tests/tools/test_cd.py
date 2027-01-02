@@ -52,6 +52,7 @@ def rehearse(site, root):
     assert "workflow_dispatch" in jobs["release"]["if"]
     steps = {s["id"]: s for job in jobs.values() for s in job["steps"] if "id" in s}
     assert "workflow_dispatch" in steps["tag"]["if"]
+    order = [s.get("id") for s in jobs["deploy"]["steps"]]
     version = re.search(r'<span id="version">(v[\d.]+)</span>', (site / "index.html").read_text())[1]
     year, month, day, seconds = map(int, version[1:].split("."))
     date = datetime.datetime(year, month, day, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=seconds)
@@ -111,16 +112,23 @@ esac
             step(repo, "tag")
             step(repo, "tag")  # a retry must leave the tag in place
             assert run(origin, "git", "rev-parse", version + "^{commit}") == env["GITHUB_SHA"]
+        # The site is live before the public check, which can fail. By then it
+        # must be saved, or the next nightly would restore the old stable build.
+        for name in order[order.index("deployment") + 1:order.index("verify")]:
+            step(repo, name)
+        folder = "nightly/" if event == "workflow_run" else ""
+        manifest = json.loads(run(origin, "git", "show", f"neu-pages:{folder}version.json"))
+        assert manifest == dict(channel="nightly" if folder else "stable", version=version,
+                                commit=env["GITHUB_SHA"], run=number), manifest
+        # Clones download this branch, so it keeps no earlier builds.
+        assert run(origin, "git", "rev-list", "--count", "neu-pages") == "1"
+        if event == "workflow_dispatch":
             with serve(pages) as server:
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 try:
                     step(repo, "verify", PAGE_URL=f"http://127.0.0.1:{server.server_port}/")
                 finally:
                     server.shutdown()
-        step(repo, "save")
-    manifest = json.loads(run(origin, "git", "show", "neu-pages:version.json"))
-    assert manifest["channel"] == "stable" and manifest["commit"] == env["GITHUB_SHA"]
-    assert manifest["version"] == version
 
     step(repo, "publish")
     step(repo, "publish")
