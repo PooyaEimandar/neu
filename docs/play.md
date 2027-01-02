@@ -37,13 +37,19 @@ The keys also work during a match, and the round goes on. **0** turns the networ
 
 Press **P** during play to freeze all NPCs on both teams. Press it again to resume. Human players can still move and shoot, frozen NPCs can take hits, and the round clock continues. Only the LAN host can toggle this. A new round unfreezes everyone.
 
-In local matches, follow-up shots can break more joints on a fallen robot. Loose pieces move independently and can stop shots. You can still walk through them. Multiplayer keeps the previous fall behaviour with one detachable limb.
+In local matches, follow-up shots can break more joints on a fallen robot. A dropped rifle can also stop a shot. Hit it near one end to send it spinning, even with NPCs frozen. You can walk through the rifle and loose parts. Multiplayer keeps the previous fall behaviour with one detachable limb.
 
-Four hits break a freight case and open the space it occupied. Breaking a case under a fallen robot lets the supported parts drop. A single hit can shatter a lamp. Where the shot lands and the angle it comes from affect how the panels scatter and how long the broken lamp strip hangs from its clip.
+Hits on robot armour leave dents up to 25 mm deep. The last four contact slots travel with the robot parts as they move. Dents change the visible mesh and lighting. The collision mesh stays the same. Hands and dropped rifles do not dent.
 
-The first hit on an LCD cracks and freezes its picture, the second cuts the picture out, and further hits knock out smaller pieces of glass.
+The second and third hits on a freight case can tear off outer panels. The liner still blocks shots and movement until the fourth hit breaks the case. Breaking a case under a fallen robot lets the supported parts drop.
 
-The two turbines in the east hall can be disabled separately. A shot through the grille tears the wires and shears off a blade. A second hit or a single hit to the hub cuts power, breaks the center plate and exposes the motor. The damaged rotor coasts to a stop as fragments fall to the floor. The housing stays solid.
+A fastener can fly out along the final shot’s path and hit another case, a lamp or a screen. Try shooting high on the workshop case with a lamp behind it. A lower hit can send the fastener into the LCD instead.
+
+A single hit can shatter a lamp. Where the shot lands and the angle it comes from affect how the panels scatter and how long the broken lamp strip hangs from its clip.
+
+The first hit on an LCD cracks and freezes its picture, the second cuts the picture out, and further hits knock out smaller pieces of glass. Breaking a cabinet lamp can drop a retaining clip onto the LCD below it. If the clip lines up with the glass, it lands 0.45 seconds later and counts as a hit. Shooting the LCD while the clip falls can leave the screen black when it lands.
+
+The two turbines in the east hall can be disabled separately. A shot through the grille tears the wires and shears off a blade. The load spreads to neighbouring blades and the rotor wobbles as it turns. A second hit or a single hit to the hub cuts power, breaks the center plate and exposes the motor. The damaged rotor coasts to a stop as fragments fall to the floor. The housing stays solid.
 
 **Friendly fire** starts on in 3v3. Press **F** in the menu or during a match to toggle it. With friendly fire off, teammates block shots without taking damage. The setting carries over to the next round and has no effect in practice. In LAN games only the host can change it. All players need protocol version 5 to connect.
 
@@ -64,7 +70,7 @@ For testing, `--blue` joins the host's team instead of the other one, and `--net
 - `--neural-shading`, `--neural-radiance` or `--no-neural`: start in that mode; `--frontline-practice` plays Frontline solo.
 - `--bots learned` or `--bots scripted`: which bots fill the seats; learned is the default.
 - `--smoke-test`, `--team-soak` and the other `*-test` / `*-soak` flags: scripted runs that print a PASS or FAIL line and exit; see [Benchmarks](benchmarks.md#frame-pacing).
-- `--tier minimum|low|medium|high`, `--upscaler bilinear|platform|learned` and `--governor`: render cost and upscaling; see [Scaling](scaling.md).
+- `--tier minimum|low|medium|high` sets the maximum world resolution. `--frame-budget <ms>` adjusts the GPU target and `--fixed-resolution` disables adaptive resolution. See [Scaling](scaling.md#player-flags) for `--upscaler` and `--governor`.
 - `--spatial-only` and `--no-memory`: start Neural Radiance without temporal filtering, or without scene memory.
 - `--fps 30`, `--fps 60` (default), or `--fps no-sync` (native only) sets the initial frame limit.
 - `--vsync` turns on display sync, and `--immediate` submits each frame without the player's own pacing to the 60 Hz simulation clock. NeuPlayerWebGPU has display sync on, and `--immediate` turns it off there.

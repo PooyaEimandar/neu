@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -103,7 +104,7 @@ def verify(site, url):
         try:
             check_live(site, url)
             return
-        except (OSError, ValueError) as error:
+        except (HTTPException, OSError, ValueError) as error:
             if time.monotonic() >= deadline:
                 raise
             print(f"Waiting for Pages at {url}: {error}", flush=True)

@@ -126,14 +126,16 @@ struct neu_actor {
 	float pose[NEU_PARAMS];
 	struct neu_palette bones;
 	float scars[3][4];
+	float dents[4][4];
 	/* The lowest and the highest corner. Not uploaded. */
 	float bounds[2][3];
 };
 
 static_assert(offsetof(struct neu_actor, bones) == 15 * 16 &&
 		      offsetof(struct neu_actor, scars) == 63 * 16 &&
-		      offsetof(struct neu_actor, bounds) == 66 * 16 &&
-		      sizeof(struct neu_actor) == 1080,
+		      offsetof(struct neu_actor, dents) == 66 * 16 &&
+		      offsetof(struct neu_actor, bounds) == 70 * 16 &&
+		      sizeof(struct neu_actor) == 1144,
 	      "the shaders read the float4s in this order");
 
 /* @params are the renderer's pose of the fighter for the same @motion. */

@@ -91,6 +91,9 @@ struct neu_collapse {
 	float armor[4];
 	/* The contacts before that one, the newest first. */
 	float scars[3][4];
+	/* Outward bind normal times depth, and inverse squared radius.
+	 * Indexed like the four visible contacts, newest first. */
+	float dents[4][4];
 	/* The last hit in the world, and the direction of the shot. */
 	float impact[3];
 	float direction[3];

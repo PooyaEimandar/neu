@@ -21,8 +21,8 @@ const struct neu_shape neu_ragdoll_shapes[NEU_RAGDOLL_PIECES] = {
 	{ { -0.258F, 1.014F, 0.006F }, { 0.063F, 0.178F, 0.064F }, 8.0F },
 	{ { 0.265F, 1.375F, 0.003F }, { 0.099F, 0.203F, 0.109F }, 14.0F },
 	{ { 0.258F, 1.014F, 0.006F }, { 0.063F, 0.178F, 0.064F }, 8.0F },
-	/* The rifle. */
-	{ { 0.092F, 1.434F, 0.481F }, { 0.080F, 0.171F, 0.342F }, 8.0F },
+	/* The rifle without the gloves that let go of it. */
+	{ { 0.092F, 1.434F, 0.481F }, { 0.037F, 0.171F, 0.342F }, 8.0F },
 };
 
 /*
@@ -88,6 +88,8 @@ const struct neu_hinge neu_ragdoll_hinges[NEU_RAGDOLL_JOINTS] = {
 /* A shot moves what it hits by this in m/s, but by no more than so many Ns. */
 #define KICK 2.9F
 #define MOST_KICK 45.0F
+/* Fraction of a downward hit that rebounds off a hard surface. */
+#define RIFLE_REBOUND 0.32F
 /* It makes the joints of that part weak that are this close, in metres, */
 #define REACH 0.35F
 /* the first time to this share of their strength, and then of what is left. */
@@ -383,7 +385,7 @@ void neu_ragdoll_strike(struct neu_ragdoll *ragdoll, u32 part,
 	const u32 id = part >= GLOVE(0) ? FOREARM(part - GLOVE(0)) : part;
 	const struct neu_shape *shape = &neu_ragdoll_shapes[id];
 	struct neu_piece *piece = &ragdoll->pieces[id];
-	const struct neu_vec3 push = neu_vec3_scale(
+	struct neu_vec3 push = neu_vec3_scale(
 		direction, fminf(KICK * shape->weight, MOST_KICK));
 	struct neu_solid solid;
 	float4 lever;
@@ -398,6 +400,15 @@ void neu_ragdoll_strike(struct neu_ragdoll *ragdoll, u32 part,
 	for (i = 0; i < 3; i++)
 		spin += solid.axes[i] * (neu_lanes_dot(solid.axes[i], lever) *
 					 neu_shape_lightness(shape, i));
+	/* Keep the shot's torque, even when the floor returns the impulse. */
+	if (id == NEU_RAGDOLL_RIFLE) {
+		const struct neu_vec3 normal = ragdoll->rifle_support;
+		const float into = -neu_vec3_dot(push, normal);
+
+		if (into > 0.0F)
+			push = neu_vec3_add_scaled(
+				push, normal, (1.0F + RIFLE_REBOUND) * into);
+	}
 	piece->speed =
 		neu_vec3_add_scaled(piece->speed, push, 1.0F / shape->weight);
 	piece->spin = neu_vec3_add(piece->spin, neu_unlanes(spin));

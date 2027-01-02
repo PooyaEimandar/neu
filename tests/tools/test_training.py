@@ -1,6 +1,7 @@
 """Exercise the default training plan and model installation without a GPU."""
 
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -21,6 +22,24 @@ class Training(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.arena = Path(folder.name) / "arena"
         self.enterContext(patch.object(neu, "ARENA", self.arena))
+
+    def test_transport_weights_match_between_shader_languages(self):
+        shaders = Path(__file__).resolve().parents[2] / "shaders"
+
+        def weights(path, name):
+            code = path.read_text().split(f"float {name}(", 1)[1].split("\n}", 1)[0]
+            return re.findall(r"-?\d+\.\d{7}", code)
+
+        for name, metal, gl, count in [
+            ("caseLoss", "frontline_field.metal", "relight.frag", 21),
+            ("fallenLoss", "caster.metal", "caster.frag", 21),
+            ("pieceLoss", "debris.metal", "debris.vert", 17),
+            ("impactSpeed", "fire.metal", "particles.glsl", 21),
+            ("reflectionWeight", "practice.metal", "lamps.glsl", 21),
+        ]:
+            reference = weights(shaders / "metal" / metal, name)
+            self.assertEqual(len(reference), count, name)
+            self.assertEqual(reference, weights(shaders / "webgl" / gl, name), name)
 
     def test_default_includes_radiance_and_all_models(self):
         with patch.object(train.platform, "machine", return_value="arm64"), \

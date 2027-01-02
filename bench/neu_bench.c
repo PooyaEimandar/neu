@@ -699,13 +699,14 @@ static int bench_ragdoll(const char *name, u32 sweeps, const char *option)
 	return 0;
 }
 
-/* Cycle through all three structures. Time only inference, with no cache,
+/* Keep the original three-shape mix comparable. Time the rotor separately,
+ * with the same number of impacts. Time only inference, with no cache,
  * packing, renderer or checksum in the timed section. */
-static int bench_fracture(void)
+static int bench_fracture(const char *name, bool rotor)
 {
 	enum { HITS = 512, REPEATS = 1024, NODES = NEU_FRACTURE_NODES };
-	float impulse[HITS][NODES] = {};
-	float response[HITS][NODES];
+	float impulse[HITS][NEU_BLADES] = {};
+	float response[HITS][NEU_BLADES] = {};
 	struct lcg rng = { .state = 1 };
 	u64 hash = BENCH_HASH_INIT;
 	double secs = 0;
@@ -716,24 +717,30 @@ static int bench_fracture(void)
 	for (i = 0; i < HITS; i++) {
 		const float force = lcg_milli(&rng, 450, 1000);
 		const float share = lcg_milli(&rng, 0, 1000);
-		const u32 node = lcg_next(&rng) % (NODES - 1);
+		const u32 node =
+			lcg_next(&rng) % (rotor ? NEU_BLADES : NODES - 1);
 
 		impulse[i][node] = force * share;
-		impulse[i][i % 3 == NEU_FRAME_LAMP ? node + 1 : node ^ 1] =
+		impulse[i][rotor		   ? (node + 1) % NEU_BLADES :
+			   i % 3 == NEU_FRAME_LAMP ? node + 1 :
+						     node ^ 1] =
 			force * (1.0F - share);
 	}
-	neu_fracture_predict(response[0], impulse[0], NEU_FRAME_CASE, 0);
+	neu_fracture_predict(response[0], impulse[0],
+			     rotor ? NEU_FRAME_ROTOR : NEU_FRAME_CASE, 0);
 	for (j = 0; j < REPEATS; j++) {
 		start = bench_now();
 		for (i = 0; i < HITS; i++)
-			neu_fracture_predict(response[i], impulse[i],
-					     (enum neu_structure)(i % 3),
-					     i * 0x8730492U);
+			neu_fracture_predict(
+				response[i], impulse[i],
+				rotor ? NEU_FRAME_ROTOR :
+					(enum neu_structure)(i % 3),
+				rotor ? i * 0x8730492ULL : i * 0x8730492U);
 		secs += bench_now() - start;
 		hash = bench_hash_bytes(hash,
 					neu_bytes(response, sizeof(response)));
 	}
-	pr_info("name=render.fracture check=%016llx hits=%u ns_per_hit=%.2f",
+	pr_info("name=%s check=%016llx hits=%u ns_per_hit=%.2f", name,
 		(unsigned long long)hash, HITS * REPEATS,
 		secs * 1e9 / (HITS * REPEATS));
 	return 0;
@@ -797,7 +804,9 @@ int main(int argc, char **argv)
 	if (neu_streq(name, "render.collapse"))
 		return bench_collapse();
 	if (neu_streq(name, "render.fracture"))
-		return bench_fracture();
+		return bench_fracture(name, false);
+	if (neu_streq(name, "render.turbine"))
+		return bench_fracture(name, true);
 	if (neu_streq(name, "render.ragdoll") ||
 	    neu_streq(name, "render.ragdoll-compare"))
 		return bench_ragdoll(name, NEU_SWEEPS_AUTO,

@@ -1517,6 +1517,92 @@ NEU_TEST(one_late_order_costs_one_guess)
 	free_table(t);
 }
 
+NEU_TEST(a_late_bullet_can_precede_a_clip_that_has_already_landed_on_screen)
+{
+	const struct neu_squad start = duel();
+	struct table *t = make_table(&start, "1", &steady);
+	struct neu_client *c = &t->places[0].client;
+	struct neu_impact lamp = {
+		.at = { -12050, 2640, -7050 },
+		.eye = { -10000, 1500, -7050 },
+		.solid = 13,
+		.face = 1,
+		.tick = 1,
+	};
+	struct neu_impact lcd = lamp;
+	struct neu_damage expected = {};
+	struct neu_datagram packet;
+	size_t slot;
+
+	run(t, 60, stand, idle);
+	CHECK_GT(c->shown, 28U);
+	/* The host log arrives in order, split across two snapshots. */
+	slot = neu_ring_push_back(&c->due_ring, NEU_NET_LOG);
+	c->due[slot] =
+		(struct neu_event){ .kind = NEU_EVENT_IMPACT, .impact = lamp };
+	CHECK(neu_client_tick(&packet, c, (struct neu_command){}, false));
+	CHECK_EQ(c->frame.round.damage.n_wrecks, 1);
+	lcd.at[1] = 1510;
+	lcd.tick = 12;
+	slot = neu_ring_push_back(&c->due_ring, NEU_NET_LOG);
+	c->due[slot] =
+		(struct neu_event){ .kind = NEU_EVENT_IMPACT, .impact = lcd };
+	CHECK(neu_client_tick(&packet, c, (struct neu_command){}, false));
+	neu_damage_apply(&expected, &lamp);
+	neu_damage_apply(&expected, &lcd);
+	CHECK(neu_damage_advance(&expected, c->shown));
+	CHECK(neu_damage_equal(&c->frame.round.damage, &expected));
+	free_table(t);
+}
+
+NEU_TEST(a_late_case_hit_replays_a_break_across_the_raised_gate)
+{
+	const struct neu_squad start = duel();
+	struct table *t = make_table(&start, "1", &steady);
+	struct neu_client *c = &t->places[0].client;
+	struct neu_datagram packet;
+	struct neu_damage expected = {};
+	struct neu_trace trace;
+	const double length = sqrt(41.);
+	const double dir[] = { 4 / length, 5 / length };
+	const struct neu_pose eye = { -3400, -4300, 0 };
+	neu_damage_trace_from(&trace, eye, 1500, dir, -1100 / (400 * length),
+			      true, 0, 1);
+	CHECK_EQ(trace.impact.solid, 2);
+	CHECK(trace.impact.raised);
+	run(t, 100, stand, idle);
+	CHECK_GT(c->shown, 70U);
+
+	/* The packet contains only the rifle strikes. The first case
+	 * falls at tick 31 and its fastener lands before we see the log. */
+	for (u32 i = 0; i < NEU_CASE_HITS; i++) {
+		struct neu_event event = { .kind = NEU_EVENT_IMPACT,
+					   .impact = trace.impact };
+		event.impact.tick += i * 10;
+		u8 bytes[NEU_EVENT_BYTES];
+		neu_put_event(bytes, &event);
+		size_t slot = neu_ring_push_back(&c->due_ring, NEU_NET_LOG);
+		CHECK(neu_get_event(bytes, &c->due[slot]));
+		neu_damage_apply(&expected, &event.impact);
+	}
+	CHECK(neu_client_tick(&packet, c, (struct neu_command){}, false));
+	CHECK_EQ(c->frame.round.damage.dents[1], 1);
+	CHECK_EQ(c->damage.dents[1], 0);
+
+	/* A bullet from before the landing arrives in the next packet. */
+	struct neu_impact shot = expected.flights[0];
+	shot.tick = 42;
+	size_t slot = neu_ring_push_back(&c->due_ring, NEU_NET_LOG);
+	c->due[slot] =
+		(struct neu_event){ .kind = NEU_EVENT_IMPACT, .impact = shot };
+	neu_damage_apply(&expected, &shot);
+	CHECK(neu_client_tick(&packet, c, (struct neu_command){}, false));
+	CHECK(neu_damage_advance(&expected, c->shown));
+	CHECK_EQ(expected.dents[1], 2);
+	CHECK(neu_damage_equal(&c->frame.round.damage, &expected));
+	free_table(t);
+}
+
 NEU_TEST(a_new_round_clears_every_client)
 {
 	const struct neu_squad start = duel();

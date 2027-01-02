@@ -105,6 +105,36 @@ static u32 response_at(const struct neu_debris_event *event, u32 i)
 	return (u32)event->response[i / 2] >> ((i & 1) * 8) & 255;
 }
 
+NEU_TEST(case_fastener_keeps_its_endpoint_and_node_energies)
+{
+	const float p[NEU_PARAMS] = {};
+	struct neu_debris_events events;
+	struct neu_damage damage = {};
+	const struct neu_impact hit = {
+		.at = { -8150, 1090, -8134 },
+		.eye = { -6000, 1500, -8134 },
+		.solid = 39,
+		.face = 1,
+		.tick = 1,
+	};
+
+	for (u32 i = 0; i < NEU_CASE_HITS; i++)
+		neu_damage_apply(&damage, &hit);
+	neu_debris_collect(&events, &damage, 5, p);
+	CHECK_EQ(events.count, 1);
+	const struct neu_debris_event *event = &events.items[0];
+	CHECK_EQ((u32)event->response[3] >> 16, 26);
+	for (u32 i = 0; i < 3; i++) {
+		const s32 unit = i == 1 ? 32 : 64;
+		const s32 delta = ((s32)event->response[i] >> 16) - 128;
+		CHECK_LE(
+			abs(hit.at[i] + delta * unit - damage.flights[5].at[i]),
+			unit / 2);
+	}
+	for (u32 i = 0; i < NEU_FRACTURE_NODES; i++)
+		CHECK_EQ(response_at(event, i), damage.panels[5].energy[i]);
+}
+
 NEU_TEST(debris_follows_the_struck_end_even_when_the_hit_slot_is_reused)
 {
 	const float p[NEU_PARAMS] = {};
@@ -210,6 +240,37 @@ NEU_TEST(progressive_fracture_reaches_both_the_surface_and_each_launch)
 		 response_at(&events.items[0], 0));
 	CHECK_MEMEQ(events.items[1].response, first, sizeof(first));
 	CHECK_GE(events.items[2].detail, 8.0F);
+}
+
+NEU_TEST(cabinet_clip_reuses_a_lamp_fragment_and_releases_glass_on_contact)
+{
+	const float p[NEU_PARAMS] = {};
+	struct neu_impact hit = {
+		.at = { -12050, 2640, -7050 },
+		.eye = { -10000, 1500, -7050 },
+		.solid = 13,
+		.face = 1,
+		.tick = 1,
+	};
+	struct neu_damage damage = {};
+	struct neu_debris_events events;
+
+	neu_damage_apply(&damage, &hit);
+	hit.tick = 12;
+	hit.at[1] = 1510;
+	neu_damage_apply(&damage, &hit);
+	neu_debris_collect(&events, &damage, 27, p);
+	CHECK_EQ(piece_count(&events), NEU_LENS_PIECES);
+	CHECK_EQ(events.items[0].kind, NEU_DEBRIS_LAMP);
+	CHECK_EQ(events.items[0].solid, 1.0F);
+
+	CHECK(neu_damage_advance(&damage, 28));
+	neu_debris_collect(&events, &damage, 28, p);
+	CHECK_EQ(piece_count(&events), 2 * NEU_LENS_PIECES);
+	CHECK_EQ(events.items[0].kind, NEU_DEBRIS_MONITOR);
+	CHECK_EQ(events.items[0].age, 0.0F);
+	CHECK_EQ(events.items[1].kind, NEU_DEBRIS_LAMP);
+	CHECK_EQ(events.items[1].age, 0.45F);
 }
 
 NEU_TEST(turning_back_toward_debris_restores_the_same_fragment_ages)
@@ -455,4 +516,74 @@ NEU_TEST_IGNORED(damage_library)
 	neu_cmd_commit(cmd);
 	CHECK_OK(neu_gpu_wait(NULL, cmd, &err), &err);
 	CHECK_EQ(ret, -EBADMSG);
+}
+
+NEU_TEST(case_plates_launch_once_and_keep_their_age_through_collapse)
+{
+	const struct neu_pose box = { -2375, -5400, 0 };
+	const float p[NEU_PARAMS] = {};
+	struct neu_damage damage = {};
+	struct neu_debris_events events;
+	struct neu_impact hit;
+	s32 args[NEU_WORLD_ARGS];
+	u32 first, second;
+
+	neu_damage_miss(&hit, box, -9000, false, 0, 1);
+	neu_damage_apply(&damage, &hit);
+	CHECK_EQ(damage.peeled[0], 0);
+	hit.tick = 17;
+	neu_damage_apply(&damage, &hit);
+	CHECK_EQ(damage.broken, 0);
+	CHECK_EQ(damage.peeled[0], BIT(10));
+	neu_debris_collect(&events, &damage, 19, p);
+	CHECK_EQ(events.count, 1);
+	first = (u32)events.items[0].axis;
+	CHECK_EQ(first & 31, 11);
+	CHECK_EQ((first >> 5) & 127, 2);
+	CHECK_GT(first >> 12, 0);
+	neu_practice_world_args(args, p, &damage, 19);
+	CHECK_EQ((u32)args[NEU_ARG_PEELED], damage.peeled[0]);
+
+	hit.tick = 33;
+	neu_damage_apply(&damage, &hit);
+	CHECK_EQ(damage.broken, 0);
+	neu_debris_collect(&events, &damage, 35, p);
+	second = (u32)events.items[0].detail;
+	CHECK(second && (second & 31) != (first & 31));
+	CHECK_EQ((u32)events.items[0].axis, first + (16U << 5));
+	hit.tick = 49;
+	neu_damage_apply(&damage, &hit);
+	neu_debris_collect(&events, &damage, 51, p);
+	CHECK_EQ(events.count, 1);
+	CHECK_EQ(damage.broken, 1);
+	CHECK_EQ((u32)events.items[0].axis, BIT(20) | (first + (32U << 5)));
+	CHECK_EQ((u32)events.items[0].detail, second + (16U << 5));
+}
+
+NEU_TEST(turbine_strain_rotates_with_the_shaft_and_stops_with_the_motor)
+{
+	const float p[NEU_PARAMS] = {};
+	struct neu_damage damage = {};
+	struct neu_impact hit = {
+		.at = { 7800, 1350, -795 },
+		.eye = { 6000, 1500, -795 },
+		.face = 0,
+		.solid = 10,
+		.tick = 1,
+	};
+	s32 a[NEU_WORLD_ARGS], b[NEU_WORLD_ARGS];
+
+	neu_damage_apply(&damage, &hit);
+	neu_practice_world_args(a, p, &damage, 1);
+	neu_practice_world_args(b, p, &damage, 13);
+	CHECK_GT(a[NEU_ARG_BLADES], 0);
+	CHECK_EQ(a[NEU_ARG_BLADES + 1], 0);
+	CHECK_EQ(a[NEU_ARG_BLADES], b[NEU_ARG_BLADES]);
+	CHECK(a[NEU_ARG_WOBBLE] != b[NEU_ARG_WOBBLE]);
+	hit.tick = 14;
+	neu_damage_apply(&damage, &hit);
+	neu_practice_world_args(b, p, &damage, 90);
+	CHECK(b[NEU_ARG_BLADES] != a[NEU_ARG_BLADES]);
+	CHECK(float_from_bits((u32)b[NEU_ARG_WOBBLE]) == 0.F);
+	CHECK(float_from_bits((u32)b[NEU_ARG_WOBBLE + 1]) == 0.F);
 }

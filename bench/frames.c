@@ -22,7 +22,9 @@
  * :world draws only the world small, upscaled by the platform, at any tier.
  * Without a suffix it loads the High tier. A final +raw uploads the
  * uncompressed RGBA8 material arrays in place of the embedded package, to
- * compare the two, and a final +bare leaves the weapon and the fighters out.
+ * compare the two, and +bare leaves the weapon and the fighters out. Append
+ * +damage for two cycles of case, turbine and fallen robot views, or
+ * +chain for four cycles of a broken case taking out a lamp and an LCD.
  *
  * It draws with the backend that it is compiled for. The pictures that it can
  * write are the same frames on each: compare_backends.py holds them together.
@@ -30,11 +32,13 @@
 #include "bench.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 #include "neu/base/file.h"
 #include "neu/render/fighter.h"
 #include "neu/renderer/practice.h"
 #include "neu/renderer/viewmodel/materials.h"
+#include "neu/scale/governor.h"
 #include "neu/scale/scale.h"
 #include "neu/world/arena/elimination.h"
 #include "neu/world/arena/elimination/bots.h"
@@ -47,6 +51,8 @@ enum { AFTER_ROUND = 100, OWN_FALL = 34 };
 struct config {
 	/* The length of the name without what follows a plus. */
 	size_t len;
+	bool damage;
+	bool chain;
 	bool raw;
 	bool bare;
 	bool volume;
@@ -56,6 +62,7 @@ struct config {
 	bool has_upscaler;
 	enum neu_upscaler upscaler;
 	bool world_only;
+	float budget_ms;
 };
 
 struct timings {
@@ -154,9 +161,10 @@ static void print_timings(const char *config, struct timings *t)
 	const double cpu_p50 = bench_percentile(t->cpu, t->count, 0.5);
 	const double encode_p50 = bench_percentile(t->encode, t->count, 0.5);
 
-	pr_info("name=frame.%s check=%016llx gpu_p50_ms=%.4f gpu_p10_ms=%.4f call_p50_ms=%.4f cpu_p50_ms=%.4f encode_p50_ms=%.4f",
+	pr_info("name=frame.%s check=%016llx gpu_p50_ms=%.4f gpu_p10_ms=%.4f call_p50_ms=%.4f cpu_p50_ms=%.4f encode_p50_ms=%.4f gpu_p95_ms=%.4f",
 		config, (unsigned long long)t->check, gpu_p50, gpu_p10,
-		call_p50, cpu_p50, encode_p50);
+		call_p50, cpu_p50, encode_p50,
+		bench_percentile(t->gpu, t->count, 0.95));
 }
 
 /* The match, and how its fighters are drawn. */
@@ -339,6 +347,56 @@ static void write_picture(const char *folder, size_t frame,
 	bench_need(neu_write_file(path, file.data, file.len, &err), &err);
 }
 
+/* Repeat the same three close views. Include partial and full damage,
+ * the spinning and stalled rotor, and the rifle in the fallen mesh. */
+static void damage_view(struct session *s, u32 frame, u32 seed, bool chain)
+{
+	static const struct neu_pose camera[] = { { -2375, -5400, 0 },
+						  { 5500, 0, 90000 },
+						  { -2700, -4950, 76000 },
+						  { -6650, -8134, 270000 } };
+	static const s32 pitch[] = { -16000, -12000, -24000, 3000 };
+	static const s32 shot[] = { -9000, -3900, 0, -15300 };
+	const u32 scene = chain ? 3 : frame / 100 % 3;
+	const u32 tick = frame % (chain ? 150 : 100);
+	struct neu_round *round = &s->squad.round;
+	struct neu_impact hit;
+	struct neu_arena game;
+	u32 i;
+
+	if (!tick) {
+		restart(s, seed);
+		for (i = 1; i < NEU_FIGHTERS; i++)
+			round->players[i].alive = false;
+		round->open = true;
+		round->players[0].pose = camera[scene];
+		round->players[0].pitch = pitch[scene];
+		if (scene == 2) {
+			neu_arena_battle(&game);
+			game.players[0] = (struct neu_pose){ 0, -6650, 0 };
+			game.players[1] = (struct neu_pose){ 0, -4300, 180000 };
+			game.open = true;
+			neu_fighters_hit_solid(&s->poses[1], game.players[1],
+					       &game);
+		}
+	}
+	round->tick = tick;
+	neu_damage_advance(&round->damage, tick);
+	if (scene == 2) {
+		neu_fighters_settle(&s->poses[1], true);
+	} else if (tick % 16 == 2 && tick < 64) {
+		struct neu_pose at = camera[scene];
+		if (scene == 1)
+			at.z = tick < 32 ? -795 : 795;
+		neu_damage_miss(&hit, at, shot[scene], true,
+				round->damage.broken, tick);
+		neu_damage_apply(&round->damage, &hit);
+	}
+	/* A camera or geometry change must not silently benchmark a miss. */
+	if (chain && tick == 103)
+		BUG_ON(round->damage.n_wrecks != 1);
+}
+
 /* Frontline 3v3, the camera following a teammate once its player is down. */
 static void play(struct neu_renderer *renderer, u32 seed,
 		 const struct config *config, struct timings *t,
@@ -363,25 +421,43 @@ static void play(struct neu_renderer *renderer, u32 seed,
 	size_t frame;
 	bool aim;
 
+	struct neu_governor raster;
+	if (config->budget_ms > 0)
+		neu_governor_world(&raster, renderer->world, config->budget_ms);
+	if (config->damage) {
+		bench_need(neu_fighters_prepare_armor(&err), &err);
+		if (!config->bare)
+			bench_need(neu_renderer_warm_fall(renderer, &err),
+				   &err);
+	}
 	restart(s, seed);
 	for (frame = 0; frame < WARMUP + TIMED; frame++) {
-		if (s->extra == AFTER_ROUND) {
-			restart(s, seed + (u32)frame);
-			neu_renderer_reset_scene(renderer);
+		if (config->damage) {
+			const u32 f = frame < WARMUP ? (u32)frame :
+						       (u32)frame - WARMUP;
+			if (!(f % (config->chain ? 150 : 100)))
+				neu_renderer_reset_scene(renderer);
+			damage_view(s, f, seed, config->chain);
+		} else {
+			if (s->extra == AFTER_ROUND) {
+				restart(s, seed + (u32)frame);
+				neu_renderer_reset_scene(renderer);
+			}
+			from = round->players[s->camera].pose;
+			command = script(&aim, &rng, (u32)round->tick,
+					 round->players[0].pitch);
+			if (step(s, command, aim))
+				neu_renderer_reset_motion(renderer);
+			target = aim && round->players[s->camera].weapon
+								 .reload == 0 ?
+					 1.0F :
+					 0.0F;
+			s->sight += clamp(target - s->sight, -0.2F, 0.2F);
+			to = round->players[s->camera].pose;
+			s->walk += hypotf((float)(to.x - from.x),
+					  (float)(to.z - from.z)) *
+				   0.0028F;
 		}
-		from = round->players[s->camera].pose;
-		command = script(&aim, &rng, (u32)round->tick,
-				 round->players[0].pitch);
-		if (step(s, command, aim))
-			neu_renderer_reset_motion(renderer);
-		target = aim && round->players[s->camera].weapon.reload == 0 ?
-				 1.0F :
-				 0.0F;
-		s->sight += clamp(target - s->sight, -0.2F, 0.2F);
-		to = round->players[s->camera].pose;
-		s->walk +=
-			hypotf((float)(to.x - from.x), (float)(to.z - from.z)) *
-			0.0028F;
 		view = (struct neu_team_view){
 			.round = round,
 			.camera = s->camera,
@@ -399,6 +475,18 @@ static void play(struct neu_renderer *renderer, u32 seed,
 							   &committed, &err),
 			   &err);
 		call = bench_now() - start;
+		if (config->budget_ms > 0 && gpu > 0) {
+			const u32 old = raster.rung;
+			if (neu_governor_record(&raster, (float)(gpu * 1000)) !=
+			    old) {
+				struct neu_extent size =
+					neu_governor_extent(&raster);
+				neu_renderer_raster(renderer, size);
+				pr_info("raster=%ux%u after_frame=%zu",
+					(u32)size.width, (u32)size.height,
+					frame);
+			}
+		}
 		rgb = picture(renderer, &store);
 		t->check = bench_hash_u64(t->check, hash_frame(rgb));
 		if (frame >= WARMUP)
@@ -473,6 +561,8 @@ static bool parse(struct config *config, const char *name)
 	size_t mode;
 
 	*config = (struct config){ .tier = NEU_TIER_HIGH };
+	config->chain = take_word(name, &len, "+chain");
+	config->damage = config->chain || take_word(name, &len, "+damage");
 	config->bare = take_word(name, &len, "+bare");
 	config->raw = take_word(name, &len, "+raw");
 	mode = len;
@@ -587,6 +677,16 @@ int bench_frames(const char *name, const char *local, const char *folder,
 		pr_err("unknown frame config: %.*s", (int)config.len, name);
 		return 2;
 	}
+	const char *budget = getenv("NEU_FRAME_BUDGET_MS");
+	if (budget) {
+		char *end;
+		config.budget_ms = strtof(budget, &end);
+		if (*end ||
+		    !(config.budget_ms > 0 && config.budget_ms <= 1000)) {
+			pr_err("NEU_FRAME_BUDGET_MS expects milliseconds above 0 and up to 1000");
+			return 2;
+		}
+	}
 	t->check = BENCH_HASH_INIT;
 	NEU_POOL {
 		neu_materials_use_raw(config.raw ? neu_materials_raw() : NULL);
@@ -597,6 +697,13 @@ int bench_frames(const char *name, const char *local, const char *folder,
 		play(&renderer, config.volume ? 0x6789abcd : 0x3456789a,
 		     &config, t, folder, every);
 		neu_materials_use_raw(NULL);
+	}
+	/* Keep logging out of the measured loop and preserve frame order
+	 * before the percentile calculations sort the samples. */
+	if (getenv("NEU_FRAME_TRACE")) {
+		for (size_t i = 0; i < t->count; i++)
+			pr_info("frame=%zu gpu_ms=%.4f call_ms=%.4f encode_ms=%.4f",
+				i, t->gpu[i], t->call[i], t->encode[i]);
 	}
 	print_timings(name, t);
 	return 0;

@@ -296,6 +296,7 @@ void neu_arena_step(struct neu_arena *game,
 	if (game->result != NEU_PLAYING)
 		return;
 	game->tick++;
+	neu_damage_advance(&game->damage, game->tick);
 	/* Either team's remote switch toggles once. Never crush a player. */
 	if (commands[0].toggle || (!game->actor_frozen && commands[1].toggle)) {
 		const struct neu_box closing =

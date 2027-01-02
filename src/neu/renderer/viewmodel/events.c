@@ -9,6 +9,16 @@ static_assert(NEU_LENS_PIECES + (NEU_MONITOR_HITS - 2) * NEU_CHIP_PIECES ==
 		      NEU_CASE_PIECES,
 	      "one screen has one set of shards");
 
+/* The two spare case attributes each hold one exact 20-bit integer:
+ * plate number (5), age in ticks (7) and initial strain (8). */
+static u32 plate_word(const struct neu_plate *plate, u64 tick)
+{
+	if (!plate->piece)
+		return 0;
+	const u32 age = (u32)min_t(u64, sat_sub_u64(tick, plate->tick), 120);
+	return plate->piece | age << 5 | (u32)plate->energy << 12;
+}
+
 /* An impact carries its launch profile through mark recycling. The camera
  * and the reflection read the same bytes, even after more shots arrive. */
 static void launch(struct neu_debris_event *event,
@@ -24,9 +34,28 @@ static void launch(struct neu_debris_event *event,
 	for (i = 0; i < NEU_FRACTURE_NODES; i += 2)
 		event->response[i / 2] =
 			(float)((u32)r->energy[i] | (u32)r->energy[i + 1] << 8);
+	/* Four exact 24-bit integers. The spare byte of each carries the
+	 * heavy fragment's displacement (64, 32, 64 mm units) and duration. */
+	if (event->kind == NEU_DEBRIS_CASE) {
+		const struct neu_impact *end =
+			&damage->flights[m - damage->breaks];
+		if (end->tick > m->tick) {
+			for (i = 0; i < 3; i++) {
+				const float unit = i == 1 ? 32.F : 64.F;
+				const float delta =
+					(float)(end->at[i] - m->at[i]);
+				event->response[i] +=
+					(128.F + roundf(delta / unit)) *
+					65536.F;
+			}
+			event->response[3] +=
+				(float)(end->tick - m->tick) * 65536.F;
+		}
+	}
 	if (event->kind == NEU_DEBRIS_MONITOR)
 		event->solid = (float)r->section;
 	if (event->kind == NEU_DEBRIS_LAMP && neu_impact_lens(&lens, m)) {
+		event->solid = (float)r->clip;
 		event->detail = neu_lens_node(&lens);
 		if (!m->shattered) {
 			/* A neighbouring section can tear away from the shot. */
@@ -79,8 +108,16 @@ static void add(struct neu_debris_events *events,
 
 	if (age > 100 && d2 > (kind == NEU_DEBRIS_CASE ? 324.0F : 64.0F))
 		return;
-	if (outside_view(p, x - p[0], z - p[1], kind))
-		return;
+	if (outside_view(p, x - p[0], z - p[1], kind)) {
+		if (kind != NEU_DEBRIS_CASE)
+			return;
+		const struct neu_impact *end =
+			&damage->flights[m - damage->breaks];
+		if (!end->tick ||
+		    outside_view(p, (float)end->at[0] * .001F - p[0],
+				 (float)end->at[2] * .001F - p[1], kind))
+			return;
+	}
 	BUG_ON(events->count == NEU_DEBRIS_MAX);
 	event = &events->items[events->count++];
 	*event = (struct neu_debris_event){
@@ -92,9 +129,14 @@ static void add(struct neu_debris_events *events,
 		.detail = 1.0F,
 	};
 	neu_impact_normal(event->normal, m);
-	if (kind == NEU_DEBRIS_LAMP || kind == NEU_DEBRIS_CASE ||
-	    kind == NEU_DEBRIS_MONITOR)
-		launch(event, damage, m);
+	launch(event, damage, m);
+	if (kind == NEU_DEBRIS_CASE) {
+		const struct neu_plate *plates =
+			damage->plates[m - damage->breaks];
+		event->axis = (float)(plate_word(plates, tick) |
+				      (m->shattered ? BIT(20) : 0));
+		event->detail = (float)plate_word(plates + 1, tick);
+	}
 	if (kind == NEU_DEBRIS_MONITOR)
 		event->detail =
 			m->strikes == 2 ?
@@ -133,7 +175,7 @@ void neu_debris_collect(struct neu_debris_events *events,
 	events->count = 0;
 	events->n_ranges = 0;
 	for (i = 0; i < NEU_CASES; i++)
-		if (damage->breaks[i].shattered)
+		if (damage->breaks[i].shattered || damage->peeled[i])
 			add(events, damage, tick, p, neu_damage_cases[i],
 			    &damage->breaks[i], NEU_DEBRIS_CASE, 0);
 	for (i = 0; i < NEU_MARKS; i++) {

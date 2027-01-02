@@ -18,7 +18,8 @@ static struct {
 	struct circuit circuit[NEU_MAX_LENSES];
 	u32 lamps[NEU_LAMP_WORDS], count;
 	u8 broken;
-	bool valid, open;
+	u32 peeled[NEU_CASES];
+	bool valid, open, neural;
 	GLuint index, loss, lights, nearby, volume, fb;
 } grid;
 
@@ -126,6 +127,43 @@ static void upload(int row, const struct plane *plane)
 			GL_RGBA, GL_FLOAT, plane->v);
 }
 
+/* A two-metre tile needs only the finite strips which can reach it.
+ * lensFade ends at five metres. Allow the surface adjustment (at most
+ * .67 m) plus rounding. Preserve scene order for ties and summation. */
+static void lens_candidates(void)
+{
+	enum { X = 18, Z = 21, STRIDE = NEU_MAX_LENSES + 2 };
+	u16 *rows __free(free) =
+		neu_zalloc_array(X * Z * STRIDE, sizeof(*rows));
+
+	for (u32 tile = 0; tile < X * Z; tile++) {
+		u16 *row = rows + tile * STRIDE;
+		const float x = 2.F * (float)(tile % X) - 17.F;
+		const float z = 2.F * (float)(tile / X) - 20.F;
+		for (u32 i = 0; i < grid.count; i++) {
+			const float *pos = grid.position.v[i];
+			const float axis = grid.shape.v[i][0];
+			const float dx =
+				max(0.F, fabsf(pos[0] - x) - 1.F -
+						 (axis == 0 ? pos[3] : 0.F));
+			const float dz =
+				max(0.F, fabsf(pos[2] - z) - 1.F -
+						 (axis == 2 ? pos[3] : 0.F));
+			if (dx * dx + dz * dz < 5.7F * 5.7F)
+				row[++row[0]] = (u16)i;
+		}
+	}
+	storage(CANDIDATE_UNIT, GL_TEXTURE_2D, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16UI, STRIDE, X * Z, 0,
+		     GL_RED_INTEGER, GL_UNSIGNED_SHORT, rows);
+	glUseProgram(grid.index);
+	glUniform1i(glGetUniformLocation(grid.index, "candidates"),
+		    CANDIDATE_UNIT);
+	glUseProgram(grid.loss);
+	glUniform1i(glGetUniformLocation(grid.loss, "candidates"),
+		    CANDIDATE_UNIT);
+}
+
 int gl_relight_open(GLuint index, GLuint loss, struct neu_err *err)
 {
 	grid.valid = false;
@@ -133,6 +171,7 @@ int gl_relight_open(GLuint index, GLuint loss, struct neu_err *err)
 	grid.index = index;
 	grid.loss = loss;
 	list_lenses();
+	lens_candidates();
 	grid.lights = storage(LENS_UNIT, GL_TEXTURE_2D, GL_NEAREST);
 	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, (GLsizei)grid.count, 3);
 	upload(0, &grid.position);
@@ -173,7 +212,8 @@ static void cargo(u8 broken)
 		boxes[i][2] = (float)b.x1 * .001F;
 		boxes[i][3] = (float)b.z1 * .001F;
 		states[i][0] = (float)neu_battle_top(id) * .001F;
-		states[i][1] = (broken & (1u << i)) ? 1.F : 0.F;
+		states[i][1] = (broken & (1u << i)) ? -1.F :
+						      (float)grid.peeled[i];
 	}
 	glUniform4fv(glGetUniformLocation(grid.loss, "cargoBox"), NEU_CASES,
 		     boxes[0]);
@@ -206,28 +246,32 @@ static void geometry(GLuint program, const struct neu_arena *game)
 	glUniform1fv(glGetUniformLocation(program, "obstacleTop"), n, top);
 }
 
-void gl_relight(const struct neu_arena *game, GLuint caster, GLuint gear,
-		GLuint fire, GLuint impacts, GLuint debris)
+void gl_relight(const struct neu_arena *game, bool neural, GLuint caster,
+		GLuint gear, GLuint fire, GLuint impacts, GLuint debris)
 {
 	const u32 *lamps = game->damage.lamps;
 	bool layout = !grid.valid || grid.open != game->open ||
 		      grid.broken != game->damage.broken;
-	if (!layout && !memcmp(lamps, grid.lamps, sizeof grid.lamps))
+	if (!layout && grid.neural == neural &&
+	    !memcmp(grid.peeled, game->damage.peeled, sizeof(grid.peeled)) &&
+	    !memcmp(lamps, grid.lamps, sizeof grid.lamps))
 		return;
 	int x0 = NEU_FIELD_X, z0 = NEU_FIELD_Z, x1 = 0, z1 = 0;
 	bool dark = false;
-	/* Six cells of bounce falloff around the case plus a filtering margin.
+	/* Twelve cells of bounce falloff around the case plus a filtering margin.
 	 * A gate change can also change the visibility of those cases. */
 	for (u32 i = 0; i < NEU_CASES; i++) {
 		if (grid.valid && grid.open == game->open &&
+		    grid.neural == neural &&
+		    grid.peeled[i] == game->damage.peeled[i] &&
 		    !((grid.broken ^ game->damage.broken) & (1u << i)))
 			continue;
 		const struct neu_box b = neu_battle_blocks[neu_damage_cases[i]];
 
-		x0 = min(x0, (b.x0 + NEU_HALF_X) / 250 - 7);
-		x1 = max(x1, (b.x1 + NEU_HALF_X) / 250 + 8);
-		z0 = min(z0, (b.z0 + NEU_HALF_Z) / 250 - 7);
-		z1 = max(z1, (b.z1 + NEU_HALF_Z) / 250 + 8);
+		x0 = min(x0, (b.x0 + NEU_HALF_X) / 250 - 13);
+		x1 = max(x1, (b.x1 + NEU_HALF_X) / 250 + 14);
+		z0 = min(z0, (b.z0 + NEU_HALF_Z) / 250 - 13);
+		z1 = max(z1, (b.z1 + NEU_HALF_Z) / 250 + 14);
 	}
 	for (u32 i = 0; i < grid.count; i++) {
 		const struct circuit c = grid.circuit[i];
@@ -249,8 +293,10 @@ void gl_relight(const struct neu_arena *game, GLuint caster, GLuint gear,
 	}
 	memcpy(grid.lamps, lamps, sizeof grid.lamps);
 	grid.valid = true;
+	grid.neural = neural;
 	grid.open = game->open;
 	grid.broken = game->damage.broken;
+	memcpy(grid.peeled, game->damage.peeled, sizeof(grid.peeled));
 	glActiveTexture(GL_TEXTURE0 + LENS_UNIT);
 	glBindTexture(GL_TEXTURE_2D, grid.lights);
 	upload(2, &grid.power);
@@ -272,6 +318,7 @@ void gl_relight(const struct neu_arena *game, GLuint caster, GLuint gear,
 	if (x0 < x1 && z0 < z1) {
 		geometry(grid.loss, game);
 		cargo(grid.broken);
+		glUniform1i(glGetUniformLocation(grid.loss, "neural"), neural);
 		GLint slice = glGetUniformLocation(grid.loss, "slice");
 		glUniform1i(glGetUniformLocation(grid.loss, "dark"), dark);
 		x0 = max(x0, 0);

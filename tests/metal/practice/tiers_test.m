@@ -658,6 +658,33 @@ static void check_rejected(int ret, const struct neu_err *err)
 }
 
 #if NEU_PATH_REFERENCE
+/* Changing the fourth crop must not move the rays of any other crop. */
+NEU_TEST_IGNORED(training_crops_are_independent_of_live_resolution)
+{
+	static const struct neu_fighter_motion poses[NEU_FIGHTERS];
+	struct neu_renderer r __cleanup(neu_renderer_destroy) = {};
+	struct neu_round round;
+	const struct neu_team_view view = { .round = &round, .poses = poses };
+	u32 origins[NEU_PATCHES][2] = { { 480, 340 } };
+	struct neu_bytes out;
+	struct neu_err err;
+
+	load_field(&r, NEU_TIER_HIGH, true);
+	neu_round_init(&round);
+	CHECK_OK(neu_renderer_trace_team_patches(&out, &r, &view, origins, 32,
+						 &err),
+		 &err);
+	const size_t bytes = out.len / NEU_PATCHES;
+	u8 *first __free(free) = neu_alloc(bytes);
+	memcpy(first, out.data, bytes);
+	origins[3][0] = 640;
+	neu_renderer_raster(&r, (struct neu_extent){ 640, 360 });
+	CHECK_OK(neu_renderer_trace_team_patches(&out, &r, &view, origins, 32,
+						 &err),
+		 &err);
+	CHECK_EQ(memcmp(first, out.data, bytes), 0);
+}
+
 /* Nor does it trace patches. */
 static void check_no_patches(struct neu_renderer *r)
 {
@@ -701,4 +728,41 @@ NEU_TEST_IGNORED(training_captures_need_high)
 		 &err);
 	for (t = 1; t < TIERS; t++)
 		check_no_capture(tiers[t].tier);
+}
+
+/* The smaller ray grid must cover the same scene and must never change
+ * weapon resolution, leave warm-up actors behind or retain a stale history. */
+NEU_TEST_IGNORED(adaptive_world_preserves_the_view)
+{
+	static const struct neu_fighter_motion poses[NEU_FIGHTERS];
+	struct neu_round round;
+	const struct neu_team_view view = { .round = &round, .poses = poses };
+	struct neu_renderer r __cleanup(neu_renderer_destroy) = {};
+	struct neu_err err;
+	u8 *full __free(free) = neu_alloc(RGB_BYTES);
+
+	load_field(&r, NEU_TIER_LOW, true);
+	neu_round_init(&round);
+	CHECK_OK(neu_renderer_warm_fall(&r, &err), &err);
+	CHECK(!r.history.has_last);
+	for (u32 mode = 0; mode < 3; mode++) {
+		CHECK_OK(neu_renderer_use_volume(&r, mode == 0, &err), &err);
+		neu_renderer_use_networks(&r, mode != 2);
+		draw_team(&r, &view);
+		memcpy(full, neu_renderer_rgb24(&r).data, RGB_BYTES);
+		const size_t mark = neu_gpu_mark(&r.gpu);
+		for (u16 w = 384; w <= 640; w += 128) {
+			u64 delta = 0;
+			neu_renderer_raster(&r, (struct neu_extent){
+							w, (u16)(w * 9 / 16) });
+			CHECK(!r.history.has_last);
+			draw_team(&r, &view);
+			const struct neu_bytes frame = neu_renderer_rgb24(&r);
+			CHECK_EQ(frame.len, RGB_BYTES);
+			for (size_t i = 0; i < frame.len; i++)
+				delta += (u64)abs((int)frame.data[i] - full[i]);
+			CHECK_LT(delta, (u64)RGB_BYTES * (w == 640 ? 1U : 10U));
+			CHECK_EQ(neu_gpu_mark(&r.gpu), mark);
+		}
+	}
 }

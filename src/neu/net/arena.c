@@ -512,7 +512,7 @@ static u32 last_heard(struct neu_round *round, const struct neu_client *client)
 
 	if (client->snaps_ring.size == 0) {
 		neu_round_init(round);
-		round->damage.broken = client->damage.broken;
+		round->damage.broken = client->frame.round.damage.broken;
 		return 0;
 	}
 	heard = newest_heard(client);
@@ -520,7 +520,7 @@ static u32 last_heard(struct neu_round *round, const struct neu_client *client)
 	round->open = heard->open;
 	round->protect_allies = heard->protect_allies;
 	round->result = heard->result;
-	round->damage.broken = client->damage.broken;
+	round->damage.broken = client->frame.round.damage.broken;
 	memset(round->players, 0, sizeof(round->players));
 	for (id = 0; id < NEU_FIGHTERS; id++) {
 		seen = &heard->players[id];
@@ -918,9 +918,12 @@ static void show_events(struct neu_client *client, u32 previous,
 			count[out->by]++;
 		}
 	}
-	/* The frame has the damage already unless something was struck. */
+	/* The next packet can contain a shot from before debris landed.
+	 * Keep the log at the last shot, and advance only the displayed
+	 * copy through the gap. A late shot rebuilds that copy in order. */
 	if (struck)
 		client->frame.round.damage = client->damage;
+	neu_damage_advance(&client->frame.round.damage, client->shown);
 }
 
 static s32 mix(s32 a, s32 b, double part)

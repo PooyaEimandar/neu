@@ -2,6 +2,7 @@
 precision highp float;
 layout(location=0) in vec4 rect;
 layout(location=1) in vec4 heights; // base, near top, far top, block ID
+uniform highp ivec2 raster;
 uniform vec4 p[15];
 uniform highp int projection;
 uniform vec4 profiles[86];
@@ -67,7 +68,7 @@ flat out vec4 secondary;
 void traceFloor() {
     gl_PointSize=1.;
     gl_Position=vec4(2,2,2,1);
-    ivec2 size=textureSize(mirror,0);
+    ivec2 size=raster;
     ivec2 cell=ivec2(gl_VertexID%(size.x/2),gl_VertexID/(size.x/2));
     ivec2 pixel;
     for(int k=0;k<4;k++){

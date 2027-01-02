@@ -15,6 +15,7 @@
 enum { SPEEDS, WAYS, HALVES };
 
 #define FRICTION 0.5F
+#define SLIDING_FRICTION 0.04F
 /* The share of a push that the next small step starts from. */
 #define KEPT (1.0F - 0.03F / (float)NEU_RAGDOLL_STEPS)
 /* Closer than this counts as touching, in metres. */
@@ -30,6 +31,7 @@ enum { SPEEDS, WAYS, HALVES };
  * by so much more in every tick, or its limbs would sink for long.
  */
 #define STIFFNESS 0.03F
+#define BRACED_STIFFNESS 0.01F
 #define SEIZE_AFTER 90
 #define SEIZE 0.02F
 /* What no piece exceeds, in m/s and rad/s. */
@@ -71,6 +73,7 @@ struct row {
 	float mass;
 	/* and as a matrix for a pin. */
 	float4 answer[3];
+	float grip;
 	u8 a;
 	u8 b;
 	bool pin;
@@ -186,11 +189,13 @@ static __always_inline void push_apart(struct motion *moves,
 }
 
 /* A contact never pulls, and holds sideways only as well as it is pressed. */
-static __always_inline float4 rub(float4 push, float4 normal, bool reference)
+static __always_inline float4 rub(float4 push, const struct row *row,
+				  bool reference)
 {
+	const float4 normal = row->normal;
 	const float along = neu_lanes_dot(push, normal);
 	const float press = fmaxf(along, 0.0F);
-	const float most = FRICTION * press;
+	const float most = row->grip * press;
 	float4 side;
 	float square;
 
@@ -205,9 +210,9 @@ static __always_inline float4 rub(float4 push, float4 normal, bool reference)
 }
 
 /* On a level floor the normal is exactly +Y. Only X and Z can slide. */
-static __always_inline float4 rub_floor(float4 push)
+static __always_inline float4 rub_floor(float4 push, float grip)
 {
-	const float most = FRICTION * push[1];
+	const float most = grip * push[1];
 	float4 side = push;
 	float square;
 
@@ -282,8 +287,8 @@ static __always_inline float4 correct(float4 *push, const struct row *row,
 	/* A rotated piece may have a Y component rounded to 1. Only test
 	 * fixed geometry, whose normals are axial or a known ramp slope. */
 	const float4 next = fixed && !reference && row->normal[1] == 1.0F ?
-				    rub_floor(trial) :
-				    rub(trial, row->normal, reference);
+				    rub_floor(trial, row->grip) :
+				    rub(trial, row, reference);
 	const float4 change = next - *push;
 
 	*push = next;
@@ -489,7 +494,7 @@ static void prepare(struct work *work)
 			prepare_pin(row, link, work->weights);
 		} else {
 			prepare_contact(row, link, work->weights);
-			push = rub(push, row->normal, work->reference);
+			push = rub(push, row, work->reference);
 		}
 		work->start[i] = push;
 		work->push[SPEEDS][i] = push;
@@ -512,7 +517,7 @@ static void prepare_ways(struct work *work)
 		push = work->push[SPEEDS][i] -
 		       work->start[i] * (1.0F - HALF_FALL);
 		if (!row->pin)
-			push = rub(push, row->normal, work->reference);
+			push = rub(push, row, work->reference);
 		work->push[WAYS][i] = push;
 		push_apart(work->moves[WAYS], work->weights, row, push);
 	}
@@ -597,9 +602,6 @@ static void prepare_turns(struct work *work, const struct neu_ragdoll *ragdoll)
 	struct turn *turn;
 	u32 i;
 
-	work->stiffness = STIFFNESS;
-	if (ragdoll->age > SEIZE_AFTER)
-		work->stiffness += SEIZE * (float)(ragdoll->age - SEIZE_AFTER);
 	work->n_turns = 0;
 	for (i = 0; i < NEU_RAGDOLL_JOINTS; i++) {
 		if (ragdoll->hold[i] <= 0.0F)
@@ -736,10 +738,38 @@ static void finish_step(struct neu_ragdoll *ragdoll, struct work *work)
 	}
 }
 
+/*
+ * Smooth plates slide under the weight of the trunk. Otherwise dry friction
+ * can lock the hands and knees to the floor before the body comes down.
+ * Keep normal traction on slopes, on loose limbs and against obstacles.
+ */
+static u32 braced_limbs(const struct neu_links *links,
+			const struct neu_ragdoll *ragdoll)
+{
+	const u32 legs = BIT(3) | BIT(4) | BIT(5) | BIT(6) | BIT(7) | BIT(8);
+	const u32 arms = BIT(9) | BIT(10) | BIT(11) | BIT(12);
+	u32 floor = 0;
+	u32 i;
+
+	for (i = 0; i < links->count; i++) {
+		const struct neu_fall_link *link = &links->items[i];
+
+		if (neu_link_kind_of(link->name) != NEU_LINK_FLOOR)
+			break;
+		if (link->normal[1] == 1.0F)
+			floor |= BIT(link->a);
+	}
+	if (floor & (BIT(0) | BIT(1)) || !(floor & legs) || !(floor & arms))
+		return 0;
+	floor &= ~neu_ragdoll_loose(ragdoll);
+	return (floor & legs) && (floor & arms) ? floor & (legs | arms) : 0;
+}
+
 /* The links keep their order through all substeps. Group adjacent rows
  * once for the backward sweeps and recover the last tick's pushes. */
 static void init_rows(struct work *work, const struct neu_ragdoll *ragdoll)
 {
+	const u32 braced = braced_limbs(&work->links, ragdoll);
 	const struct neu_fall_link *link;
 	struct row *row;
 	u32 name;
@@ -747,6 +777,10 @@ static void init_rows(struct work *work, const struct neu_ragdoll *ragdoll)
 	u32 i;
 
 	static_assert(NEU_RAGDOLL_LINKS <= 255);
+	/* Let a braced limb fold before its joints stiffen. */
+	work->stiffness = braced ? BRACED_STIFFNESS : STIFFNESS;
+	if (!braced && ragdoll->age > SEIZE_AFTER)
+		work->stiffness += SEIZE * (float)(ragdoll->age - SEIZE_AFTER);
 	work->first_pair = 0;
 	for (i = 0; i < work->links.count; i++) {
 		link = &work->links.items[i];
@@ -755,6 +789,10 @@ static void init_rows(struct work *work, const struct neu_ragdoll *ragdoll)
 		row->a = link->a;
 		row->b = link->b;
 		row->pin = neu_link_kind_of(name) == NEU_LINK_PIN;
+		row->grip = FRICTION;
+		if (neu_link_kind_of(name) == NEU_LINK_FLOOR &&
+		    (braced & BIT(row->a)) && link->normal[1] == 1.0F)
+			row->grip = SLIDING_FRICTION;
 		row->run = 1;
 		if (i && row->a == row[-1].a && row->b == row[-1].b)
 			row->run += row[-1].run;
@@ -783,12 +821,19 @@ static void keep_pushes(struct neu_ragdoll *ragdoll, const struct work *work)
 {
 	u32 i;
 
+	ragdoll->rifle_support = (struct neu_vec3){};
 	ragdoll->n_pushes = (u16)work->links.count;
-	for (i = 0; i < work->links.count; i++)
+	for (i = 0; i < work->links.count; i++) {
+		const struct neu_fall_link *link = &work->links.items[i];
+
 		ragdoll->pushes[i] = (struct neu_push){
-			.name = work->links.items[i].name,
+			.name = link->name,
 			.push = neu_unlanes(work->start[i]),
 		};
+		if (link->a == NEU_RAGDOLL_RIFLE && link->b == WORLD &&
+		    link->normal[1] > 0.0F && work->start[i][1] > 0.0F)
+			ragdoll->rifle_support = neu_unlanes(link->normal);
+	}
 }
 
 /* The pushes of a step are where the next one starts. Add up the pins'. */

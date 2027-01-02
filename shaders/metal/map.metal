@@ -61,13 +61,14 @@ inline MapCode encodeSurface(MapFeatures f,constant half4 *weights){
 }
 
 kernel void mapDecode(device half4 *light,device const MapCode *latent,device const half *depth,
-    constant half4 *weights,uint i [[thread_position_in_grid]]) {
+    constant half4 *weights,constant float4 *p,uint i [[thread_position_in_grid]]) {
+    if(outsideRaster(i,p))return;
     int2 xy=int2(i%NEU_WORLD_W,i/NEU_WORLD_W);
     constant half4 *w=weights+MAP_DECODER;
     float3 output=float3(w[72].xyz);
     #pragma clang loop unroll(full)
     for(int tap=0;tap<9;tap++) {
-        int2 q=clamp(xy+int2(tap%3-1,tap/3-1),int2(0),int2(NEU_WORLD_LAST_X,NEU_WORLD_LAST_Y));
+        int2 q=clamp(xy+int2(tap%3-1,tap/3-1),int2(0),int2(worldRaster(p))-1);
         MapCode code=latent[q.x+q.y*NEU_WORLD_W];
         #pragma clang loop unroll(full)
         for(int k=0;k<8;k++)

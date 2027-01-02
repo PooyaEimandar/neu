@@ -28,16 +28,18 @@ struct neu_debris_event {
 	/* In seconds, at most 2. */
 	float age;
 	float normal[3];
-	/* Case or rotor ID, or the nearest of eight LCD cells. */
+	/* Case or rotor ID, nearest LCD cell, or a lamp's falling clip flag. */
 	float solid;
 	/* enum neu_debris_kind */
 	float kind;
+	/* For cases, axis and detail carry the two plate launch records. */
 	float axis;
 	/* Lamp node (add 8 for later chips) or the first LCD shard index. */
 	float detail;
-	/* 1 below the floor. */
-	float mirrored;
-	/* Two 8-bit node responses per float, low byte first. */
+	/* 1 for the reflection, 0 for the main view, -1 for No Neural. */
+	float pass;
+	/* Two 8-bit node responses per float, low byte first.
+	 * For cases the next bytes hold the flight delta and ticks. */
 	float response[4];
 };
 

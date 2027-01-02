@@ -7,10 +7,10 @@
 #include "neu/base/simd.h"
 #include "neu/base/embed.h"
 
-NEU_EMBEDDED(fracture_v2_neuf)
+NEU_EMBEDDED(fracture_v3_neuf)
 
 /* Layout from train_fracture.py. Keep the inputs in columns so a message
- * round only reads the eight values from the previous round. */
+ * round reads only the previous round. */
 enum { N = NEU_FRACTURE_NODES, INPUTS = 11, HIDDEN = 24 };
 
 static struct {
@@ -23,12 +23,12 @@ static bool valid;
 
 static void load([[maybe_unused]] void *ctx)
 {
-	const struct neu_bytes bytes = neu_embedded_fracture_v2_neuf();
+	const struct neu_bytes bytes = neu_embedded_fracture_v3_neuf();
 	const u8 *p = bytes.data;
 	size_t at;
 
 	if (bytes.len != 16 + sizeof(net) + 4 || memcmp(p, "NEUF", 4) ||
-	    get_le_u32(p + 4) != 2 || get_le_u32(p + 8) != INPUTS ||
+	    get_le_u32(p + 4) != 3 || get_le_u32(p + 8) != INPUTS ||
 	    get_le_u32(p + 12) != HIDDEN ||
 	    get_le_u32(p + bytes.len - 4) != neu_crc32(p, bytes.len - 4))
 		return;
@@ -41,12 +41,16 @@ static void load([[maybe_unused]] void *ctx)
 
 /* A corner has three neighbours along the edges of the case. The two
  * clips at the ends of a lamp have only one neighbour each. */
-static void neighbours(float dst[N], const float src[N],
-		       enum neu_structure shape)
+static void neighbours(float *dst, const float *src, enum neu_structure shape)
 {
 	u32 i;
 
-	if (shape == NEU_FRAME_LCD) {
+	if (shape == NEU_FRAME_ROTOR) {
+		for (i = 0; i < NEU_BLADES; i++)
+			dst[i] = (src[(i + NEU_BLADES - 1) % NEU_BLADES] +
+				  src[(i + 1) % NEU_BLADES]) *
+				 0.5F;
+	} else if (shape == NEU_FRAME_LCD) {
 		/* Two rows of four. Never wrap across the bezel. */
 		for (i = 0; i < N; i++) {
 			const u32 col = i % 4;
@@ -69,11 +73,12 @@ static void neighbours(float dst[N], const float src[N],
 	}
 }
 
-void neu_fracture_predict(float response[N], const float impulse[N],
-			  enum neu_structure shape, u32 wear)
+void neu_fracture_predict(float *response, const float *impulse,
+			  enum neu_structure shape, u64 wear)
 {
 	static struct neu_once once = NEU_ONCE_INIT;
-	float x[INPUTS][N];
+	const u32 count = shape == NEU_FRAME_ROTOR ? NEU_BLADES : N;
+	float x[INPUTS][roundup_to(NEU_BLADES, 4)];
 	float4 value;
 	float4 hidden;
 	u32 i;
@@ -82,25 +87,31 @@ void neu_fracture_predict(float response[N], const float impulse[N],
 
 	neu_once(&once, load, NULL);
 	if (!valid) {
-		memcpy(response, impulse, sizeof(x[0]));
+		memcpy(response, impulse, count * sizeof(float));
 		return;
 	}
-	memcpy(x[0], impulse, sizeof(x[0]));
+	memcpy(x[0], impulse, count * sizeof(float));
 	for (i = 1; i <= 4; i++)
 		neighbours(x[i], x[i - 1], shape);
-	for (i = 0; i < N; i++) {
+	for (i = 0; i < count; i++) {
 		/* The base of a case or the end clips support the load. */
 		x[5][i] = shape == NEU_FRAME_CASE ? i < 4 :
 			  shape == NEU_FRAME_LAMP ? i == 0 || i == N - 1 :
-						    i % 4 == 0 || i % 4 == 3;
-		x[7][i] = shape == NEU_FRAME_LAMP;
-		x[8][i] = shape == NEU_FRAME_LCD;
+						    shape == NEU_FRAME_ROTOR ||
+							    i % 4 == 0 ||
+							    i % 4 == 3;
+		x[7][i] = shape == NEU_FRAME_LAMP || shape == NEU_FRAME_ROTOR;
+		x[8][i] = shape == NEU_FRAME_LCD || shape == NEU_FRAME_ROTOR;
 		x[9][i] = (float)((wear >> (4 * i)) & 15U) / 15.0F;
 	}
 	neighbours(x[6], x[5], shape);
 	neighbours(x[10], x[9], shape);
 	/* Evaluate four nodes at a time, with the same input order per node. */
-	for (i = 0; i < N; i += 4) {
+	if (count == NEU_BLADES)
+		for (j = 0; j < INPUTS; j++)
+			memset(x[j] + count, 0,
+			       sizeof(x[j]) - count * sizeof(float));
+	for (i = 0; i < count; i += 4) {
 		value = float4_splat(net.offset);
 		for (k = 0; k < HIDDEN; k++) {
 			hidden = float4_splat(net.bias[k]);
@@ -109,7 +120,10 @@ void neu_fracture_predict(float response[N], const float impulse[N],
 					  net.weight[j][k];
 			value += float4_max((float4){}, hidden) * net.out[k];
 		}
-		float4_store(&response[i], float4_clamp(value, (float4){},
-							float4_splat(1.0F)));
+		value = float4_clamp(value, (float4){}, float4_splat(1.0F));
+		if (i + 4 <= count)
+			float4_store(&response[i], value);
+		else
+			response[i] = value[0];
 	}
 }

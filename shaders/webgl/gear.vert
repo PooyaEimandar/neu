@@ -5,7 +5,8 @@ layout(location=1) in vec4 rest;
 layout(location=2) in vec3 finish;
 layout(location=3) in float texV;
 uniform vec4 p[15];
-uniform vec4 bones[48];
+// Rigid transforms, three previous scar positions, four dents.
+uniform vec4 bones[55];
 uniform bool weapon;
 out vec2 uv;
 out vec3 point, normal, toEye, local;
@@ -48,6 +49,28 @@ void arm(inout vec3 v, inout vec3 n, int joint, vec2 aim) {
 void kiln(inout vec3 v, inout vec3 n, int joint) {
     float aim = p[10].z;
     if (aim < 0.0) {
+        // The scars live in bind space. Take the deepest displaced
+        // surface where craters overlap, keeping repeated hits bounded.
+        float best=0.0;
+        vec3 offset=vec3(0),gradient=vec3(0);
+        for(int j=0;j<4;j++){
+            vec4 at=j==0?p[13]:bones[47+j];
+            if(at.w!=float(joint))continue;
+            vec4 dent=bones[51+j];
+            vec3 delta=v-at.xyz;
+            float w=max(0.0,1.0-dot(delta,delta)*dent.w);
+            vec3 shift=dent.xyz*(w*w*w);
+            float depth2=dot(shift,shift);
+            if(depth2>best){
+                best=depth2;
+                offset=shift;
+                gradient=delta*(6.0*w*w*dent.w*dot(dent.xyz,n));
+            }
+        }
+        if(best>0.0){
+            v-=offset;
+            n=normalize(n-gradient);
+        }
         int i = joint*3;
         mat3 m = transpose(mat3(bones[i].xyz,bones[i+1].xyz,bones[i+2].xyz));
         v = m*v+vec3(bones[i].w,bones[i+1].w,bones[i+2].w);
@@ -410,6 +433,7 @@ void main() {
         vec3 side=normalize(cross(abs(normal.y)>.94 ? vec3(0,0,1) : vec3(0,1,0),normal));
         vec3 fan=side*cos(angle)+cross(normal,side)*sin(angle);
         vec3 v=impactVelocity(-forward,normal,fan,a,b);
+        if(burst.w>0.)v*=clamp(impactSpeed(abs(dot(forward,normal)),.86,b),.36,1.36);
         bool flash=id==0, haze=id>0 && id<=3, chip=id>=4 && id<=7;
         if(chip)v*=.58;
         if(flash) {

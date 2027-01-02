@@ -70,6 +70,8 @@ struct neu_ragdoll {
 	float stop[NEU_RAGDOLL_JOINTS];
 	/* Where the gloves are in the space of the forearms. */
 	struct neu_matrix gloves[2];
+	/* Normal of the surface bearing the rifle, zero in flight. */
+	struct neu_vec3 rifle_support;
 	/* On Frontline, and not in the practice hall. */
 	bool yard;
 	/* The center gate and the broken cases of the last step. */

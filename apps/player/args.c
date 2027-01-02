@@ -13,6 +13,7 @@ const char *const player_args_switches[PLAYER_ARGS_SWITCHES] = {
 	"--compact-benchmark",
 	"--damage-soak",
 	"--extra-views",
+	"--fixed-resolution",
 	"--floating-benchmark",
 	"--frontline-practice",
 	"--fullscreen-benchmark",

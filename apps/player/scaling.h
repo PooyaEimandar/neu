@@ -5,11 +5,12 @@
  *   --upscaler bilinear|platform|learned
  *                                    how the small image reaches 1080p
  *                                    (default: the tier's plan)
+ *   --fixed-resolution              keep the selected world raster at all times
  *   --governor                       move between tiers by GPU time; the next
  *                                    renderer loads on a worker thread, so play
  *                                    goes on while it does
  *   --frame-budget <ms>              the governor's GPU budget per frame
- *                                    (default 0.8 of a 60 Hz frame)
+ *                                    (default 12.5 at 60 FPS)
  */
 #ifndef PLAYER_SCALING_H
 #define PLAYER_SCALING_H
@@ -36,11 +37,29 @@ struct player_scaling {
 	bool has_upscaler;
 	enum neu_upscaler upscaler;
 	bool governor;
+	bool fixed;
 	float budget_ms;
 };
 
-#define PLAYER_SCALING_INIT \
-	{ .tier = NEU_TIER_HIGH, .budget_ms = 0.8F * 1000.0F / 60.0F }
+#define PLAYER_SCALING_INIT { .tier = NEU_TIER_HIGH, .budget_ms = 12.5F }
+
+/* Shared by raster and compute players. A menu, inspector or uncapped
+ * run always uses the full tier. Wall time is used only without GPU queries. */
+struct player_raster {
+	struct neu_governor control;
+	float budget;
+	double last;
+	double stable_since;
+	bool enabled;
+	enum player_mode mode;
+	enum player_rate rate;
+};
+
+void player_raster_init(struct player_raster *r,
+			const struct player_scaling *scaling);
+struct neu_extent player_raster_frame(struct player_raster *r,
+				      const struct player_session *s,
+				      double now, double gpu_ms, bool timed);
 
 /* Read the flags above. */
 int __must_check player_scaling_from_args(struct player_scaling *out,

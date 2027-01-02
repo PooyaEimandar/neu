@@ -872,8 +872,9 @@ static void light_actors(const struct neu_viewmodel *vm,
 			neu_caster_rows(rows, &vm->caster_net, actor->pose);
 		neu_compute_bytes(enc, 4, rows, sizeof(rows));
 		neu_gpu_run(gpu, enc, NEU_KERNEL_casterTile, NULL, 0,
-			    NEU_ARGS((s32)i - 1, casts_mesh(vm, actor)), GROUP,
-			    texels / 16, texels / 8);
+			    NEU_ARGS((s32)i - 1,
+				     vm->plain ? 2 : neu_actor_fallen(actor)),
+			    GROUP, texels / 16, texels / 8);
 	}
 	neu_compute_signal(enc, vm->light.ready);
 	neu_compute_end(enc);
@@ -1403,6 +1404,7 @@ static void draw_hits(struct effects *e)
 		hit[60] = age;
 		/* An impact, not an ignition. */
 		hit[61] = -1.0F;
+		hit[63] = (float)!e->f->vm->plain;
 		hit[62] = fabsf(pose[44] * 781.0F + pose[46] * 1543.0F);
 		draw_effect(e, hit, true, NEU_PARTICLES * PARTICLE);
 	}
@@ -1427,11 +1429,12 @@ static void draw_marks(struct effects *e)
 		if (m->tick == 0)
 			continue;
 		age = sat_sub_u64(scene->tick, m->tick);
-		if (neu_describe_mark(hit, m, scene->damage, open, age))
-			draw_effect(e, hit, true,
-				    age <= NEU_MARK_SETTLED ?
-					    NEU_PARTICLES * PARTICLE :
-					    PARTICLE);
+		if (!neu_describe_mark(hit, m, scene->damage, open, age))
+			continue;
+		hit[43] = (float)!e->f->vm->plain;
+		draw_effect(e, hit, true,
+			    age <= NEU_MARK_SETTLED ? NEU_PARTICLES * PARTICLE :
+						      PARTICLE);
 	}
 }
 

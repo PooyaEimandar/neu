@@ -45,13 +45,14 @@ void neu_debris_draw(struct neu_viewmodel *vm, neu_draw_t draw,
 	bytes = events.count * sizeof(events.items[0]);
 	if (vm->mirror_debris) {
 		for (i = 0; i < events.count; i++)
-			events.items[i].mirrored = 1.0F;
+			events.items[i].pass = 1.0F;
 		neu_draw_depth(draw, vm->depth);
 		neu_vertex_bytes(draw, 3, events.items, bytes);
 		draw_ranges(draw, &events, false);
-		for (i = 0; i < events.count; i++)
-			events.items[i].mirrored = 0.0F;
 	}
+	if (vm->mirror_debris || vm->plain)
+		for (i = 0; i < events.count; i++)
+			events.items[i].pass = vm->plain ? -1.0F : 0.0F;
 	neu_vertex_bytes(draw, 3, events.items, bytes);
 	neu_draw_depth(draw, vm->read_depth);
 	draw_ranges(draw, &events, true);

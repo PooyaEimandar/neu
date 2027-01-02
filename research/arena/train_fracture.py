@@ -16,18 +16,23 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 import numpy as np
 
-NODES, INPUTS, HIDDEN = 8, 11, 24
-SHAPES = ("case", "lamp", "lcd")
+INPUTS, HIDDEN = 11, 24
+SHAPES = ("case", "lamp", "lcd", "rotor")
 
 
 def examples(rng, shape, count):
-    i = np.arange(NODES)
+    nodes = 9 if shape == "rotor" else 8
+    i = np.arange(nodes)
     if shape == "case":
         edges = np.isin(i[:, None] ^ i, [1, 2, 4])
         anchor = i < 4
     elif shape == "lamp":
         edges = np.abs(i[:, None] - i) == 1
         anchor = (i == 0) | (i == 7)
+    elif shape == "rotor":
+        # Nine blade roots coupled through the hub, including the wrap.
+        edges = np.isin((i[:, None] - i) % nodes, [1, nodes - 1])
+        anchor = np.ones(nodes, dtype=bool)
     else:
         # Two rows of four cells. Only the outer corners meet the frame.
         edges = (np.abs(i[:, None] % 4 - i % 4) + np.abs(i[:, None] // 4 - i // 4)) == 1
@@ -35,8 +40,8 @@ def examples(rng, shape, count):
     degree = edges.sum(1)
     # One row per independent structure. Draw the number of earlier hits
     # first so no two snapshots from a sequence cross the test split.
-    previous = rng.integers(4 if shape == "case" else 8, size=count)
-    wear = np.zeros((count, NODES))
+    previous = rng.integers({"case": 4, "rotor": 2}.get(shape, 8), size=count)
+    wear = np.zeros((count, nodes))
     for step in range(previous.max() + 1):
         rows = np.flatnonzero(previous >= step)
         n = len(rows)
@@ -47,6 +52,11 @@ def examples(rng, shape, count):
             impulse = np.where((i[:, None] & [1, 2, 4]) != 0, at[:, None, :], 1 - at[:, None, :]).prod(2)
         elif shape == "lamp":
             impulse = np.maximum(0, 1 - np.abs(rng.uniform(0, 7, (n, 1)) - i))
+        elif shape == "rotor":
+            phase = rng.uniform(0, nodes, (n, 1))
+            delta = np.abs((phase - i + 4.5) % nodes - 4.5)
+            radius = rng.random((n, 1))
+            impulse = np.where(radius < .24, .38, np.maximum(0, 1 - delta) * (.6 + .4 * radius))
         else:
             x, y = rng.random((2, n, 1))
             impulse = np.maximum(0, 1 - np.abs(x * 3 - i % 4)) * np.where(i < 4, 1 - y, y)
@@ -81,7 +91,8 @@ def examples(rng, shape, count):
         hops.append((hops[-1] @ edges) / degree)
     features = np.stack([*hops, np.broadcast_to(anchor, direct.shape),
                          np.broadcast_to((anchor.astype(float) @ edges) / degree, direct.shape),
-                         np.full_like(direct, shape == "lamp"), np.full_like(direct, shape == "lcd"),
+                         np.full_like(direct, shape in ("lamp", "rotor")),
+                         np.full_like(direct, shape in ("lcd", "rotor")),
                          wear, (wear @ edges) / degree], axis=2)
     return features.astype('f'), target.astype('f')
 
@@ -90,7 +101,9 @@ def train(output):
     rng = np.random.default_rng(73)
     mx.random.seed(73)
     data = [examples(rng, shape, 8192) for shape in SHAPES]
-    x, y = (mx.array(np.concatenate([a[:-1024] for a in batch])) for batch in zip(*data))
+    # Split by sequence before flattening variable-size graphs into nodes.
+    x = mx.array(np.concatenate([a[:-1024].reshape(-1, INPUTS) for a, _ in data]))
+    y = mx.array(np.concatenate([b[:-1024].ravel() for _, b in data]))
     net = nn.Sequential(nn.Linear(INPUTS, HIDDEN), nn.ReLU(), nn.Linear(HIDDEN, 1))
     opt = optim.Adam(learning_rate=0.005)
 
@@ -99,13 +112,13 @@ def train(output):
 
     value_grad = nn.value_and_grad(net, loss)
     for _ in range(6000):
-        indices = mx.array(rng.integers(len(x), size=256, dtype=np.int32))
+        indices = mx.array(rng.integers(len(x), size=2048, dtype=np.int32))
         _, grads = value_grad(net, indices)
         opt.update(net, grads)
         mx.eval(net.parameters(), opt.state)
     first, _, last = net.layers
     weights = [first.weight.T, first.bias, last.weight, last.bias]
-    body = struct.pack("<4sIII", b"NEUF", 2, INPUTS, HIDDEN)
+    body = struct.pack("<4sIII", b"NEUF", 3, INPUTS, HIDDEN)
     for weight in weights:
         values = np.asarray(weight, dtype="<f4")
         if not np.isfinite(values).all():
@@ -118,12 +131,13 @@ def train(output):
         pred = np.clip(np.asarray(net(mx.array(test)))[..., 0], 0, 1)
         error = np.abs(pred - target[-1024:])
         stats[name] = {"mae": float(error.mean()), "p95": float(np.quantile(error, 0.95))}
-        checks.append(np.column_stack((test[::32, :, 0], test[::32, :, 9], pred[::32])))
+        checks.append(np.column_stack([np.pad(v, ((0, 0), (0, 9 - v.shape[1])))
+                                       for v in (test[::32, :, 0], test[::32, :, 9], pred[::32])]))
     print(json.dumps(stats, indent=2))
     output.mkdir(parents=True, exist_ok=True)
     (output / "run.json").write_text(json.dumps(stats, indent=2) + "\n")
     np.concatenate(checks).astype("<f4").tofile(output / "check.bin")
-    (output / "fracture_v2.neuf").write_bytes(body + struct.pack("<I", zlib.crc32(body)))
+    (output / "fracture_v3.neuf").write_bytes(body + struct.pack("<I", zlib.crc32(body)))
 
 
 if __name__ == "__main__":

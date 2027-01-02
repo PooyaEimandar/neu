@@ -37,7 +37,9 @@ Tap the crouching figure beside Fire to toggle crouch. The crosshair toggles zoo
 
 The game fills the mobile browser viewport even with the controller off. It scales the 16:9 image uniformly around the crosshair, cropping the top and bottom on wider screens or the sides on narrower ones. Landscape keeps more of the arena in view. The HUD and controls stay inside the safe area. Rotating the device keeps the same rendering resolution.
 
-Mobile browsers start at **30 FPS** on the **Low** tier (640 × 360 world rendering). The simulation still runs at 60 Hz. WebGL2 skips full-resolution multisampling on mobile to save GPU memory. Use the FPS menu or override the defaults in the URL, for example `?fps=60&--tier&medium`. Changing the controller switch leaves those settings alone.
+Mobile browsers start at **30 FPS** on the **Low** tier (up to 640 × 360 world rendering). The simulation still runs at 60 Hz. WebGL2 skips full-resolution multisampling on mobile to save GPU memory. Use the FPS menu or override the defaults in the URL, for example `?fps=60&--tier&medium`. Changing the controller switch leaves those settings alone.
+
+Both browser backends [adapt the world resolution](scaling.md#player-flags) during play. Texture assets and the HUD stay unchanged. Use `?fps=60&--tier&low&--fixed-resolution` for a fixed 640 × 360 world, or add `&--frame-budget&12.5` to a normal launch URL to set the 60 FPS GPU target.
 
 ## GitHub Pages
 
@@ -57,7 +59,9 @@ Local builds follow Git when you pull and rebuild. Source archives use configura
 2. Open [Actions → CD](https://github.com/PooyaEimandar/neu/actions/workflows/cd.yml), click **Run workflow**, select **main** and click **Run workflow** again.
 3. CD checks that nightly matches the selected commit, creates its version tag and copies the tested game to [stable](https://pooya.ai/neu/). After both public URLs pass verification, CD publishes a [GitHub Release](https://github.com/PooyaEimandar/neu/releases) with generated notes for that tag.
 
-CD queues deployments and saves the combined site on `neu-pages` after checking both the loading pages and the version manifests. Each nightly keeps the previous stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
+CD queues deployments. As soon as Pages accepts a site, CD saves it on `neu-pages`, then checks the public loading pages and version manifests. If only that check fails, the new build is already live and the next nightly keeps it. Each nightly keeps the current stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
+
+`neu-pages` holds one commit with the current site. CD replaces it on every deployment so that clones do not download earlier builds. To return to an older release, build it from its tag.
 
 **Repository setup.** Select **Settings → Pages → GitHub Actions** and allow `main` in the `github-pages` environment. Allow the deployment workflow to write the generated `neu-pages` branch and create `v*` tags. Restrict other writes to trusted maintainers.
 
@@ -93,11 +97,21 @@ WebGL2 Neural Radiance uses the same trained surface codes and 8 → 24 → 24 �
 
 The selected tier controls the arena resolution. WebGL2 draws the robots and weapon at 1920 × 1080. The shared CPU decoder expands the light and visibility grids once. In both neural modes, WebGL2 evaluates the NEUH lighting network for each rigid part using transform feedback. The mesh shader combines the results with the learned NEUG vertex responses. **No Neural** skips this network and uses the baked vertex responses alone.
 
-Both backends use the same team poses, shot records, impact library and debris events. A broken lamp dims its diffuser and local spill. The first LCD hit freezes the picture and cracks the glass. The second cuts the picture and releases fragments. Turbine hits damage the fixed guard and moving blades. Cases break into 48 pieces. All of these use simulation ticks, independent of the selected FPS.
+Both backends use the same team poses, shot records, impact library and debris events. A broken lamp dims its diffuser and local spill. The first LCD hit freezes the picture and cracks the glass. The second cuts the picture and releases fragments. Turbine hits damage the fixed guard and load a ring of nine moving blades. Up to two of a case’s 48 pieces can break off before the final collapse. Their original launch times survive subsequent shots. All of these use simulation ticks, independent of the selected FPS.
+
+One of a broken case’s 48 pieces can cause secondary damage. The simulation traces a heavy fastener against the gate and cover layout at launch. It follows a ballistic arc for up to 52 ticks (7.8 m horizontally). The first solid stops it. A lamp, LCD or case takes one hit when it lands, unless that case has already broken. A weakened case can collapse and launch its own fastener. Each case can launch only once per round.
+
+The shared GNN predicts the fracture response at each hit. The simulation determines the contact and its tick. The client replays these from the ordered shot log, using the gate flag on case hits for the launch layout. Each renderer reads the endpoint and duration from spare bytes in the existing debris event, so the fragment, reflection and shadow follow the same path.
+
+A cabinet lamp can release a clip that strikes the screen beneath it. The simulation schedules the contact 27 ticks ahead and processes it before shots on the same tick. A replay derives it from the lamp hit. The clip takes one of the lamp’s existing fragment slots.
+
+Armour dents use four contacts in each robot part’s local coordinates. Vertex shaders apply the deepest overlapping displacement and adjust the normal before transforming the part. Both neural modes use a separate network for impact particle speed. Switching modes leaves the damage history intact.
 
 ### Bounced light after destruction
 
-The light grid was trained without the six removable cases. Metal, WebGPU and WebGL2 estimate how much diffuse light each standing case blocks within 1.5 m, using its projected area, distance and visibility from each probe. Breaking or restoring a case updates nearby probes from the original grid. Multiple cases can change together without accumulating errors between frames.
+The light grid was trained without the six removable cases. Metal, Vulkan, WebGPU and WebGL2 use a [small MLP](training.md#bounced-light-and-contact-shadows) near each visible case. It reads projected area and distances to the edges of the dominant face. Between 1 and 1.5 m, its estimate blends into a projected solid angle approximation that fades out at 3 m. A detached panel on a face visible to the probe reduces that case’s estimated blockage by 8%, up to 16%.
+
+The two central cases can affect the same probe through the open gate. They block different directions, so the renderer adds their contributions and caps the total loss at 40%. The closed gate shields the far case. Each change starts from the original grid. This approximates changes in diffuse light without training every combination of broken objects.
 
 The surface field was baked with intact cases and a second pass for the surfaces they covered. Around a new opening, the renderer increases only the contribution from surrounding ceiling banks that still have power. Direct lighting and strip outages keep their own visibility tests. This is a local approximation and does not retrace the room or require new training data.
 
@@ -117,9 +131,9 @@ The two backends enumerate the same wall lamps. WebGL2 builds a list of six near
 
 ### Reflections, shadows and filtering
 
-WebGL2 finds the first visible ground pixel in each 2 × 2 block. The vertex shader bends its reflection ray using the two paving samples and intersects it with the same solids used to draw the room. The floor combines only valid reflected samples. Robots and broken parts share the same lighting and reflection shaders at 1920 × 1080. The floor mask, obstructions, material roughness and viewing angle determine where their reflections appear and how bright they are. The equipment shader uses distance from the reflection cube to correct highlights on polished surfaces.
+WebGL2 finds the first visible ground pixel in each 2 × 2 block. The vertex shader bends its reflection ray using the two paving samples and intersects it with the same solids used to draw the room. The floor combines only valid reflected samples. In Neural Radiance a four-unit network estimates the fraction of this light returned by the coating, using the floor finish and view angle. The room, robot and debris shaders use the same weights. Robots and broken parts share the same lighting and reflection shaders at 1920 × 1080. The floor mask, obstructions, material roughness and viewing angle determine where their reflections appear and how bright they are. The equipment shader uses distance from the reflection cube to correct highlights on polished surfaces.
 
-The weapon and visible robots share WebGPU's shadow projections and visibility tests. Four filtered depth comparisons soften the shadows between parts. Walls and cover clip the standing shadow atlas. A fallen robot casts its posed mesh into a separate depth tile, filtered with six taps.
+The weapon and visible robots share WebGPU's shadow projections and visibility tests. Four filtered depth comparisons soften the shadows between parts. Walls and cover clip the standing shadow atlas. A fallen robot and its dropped rifle cast into the same depth tile. A small network filters two rings of six samples with six extra depth comparisons to distinguish raised limbs from floor contact. The shadow fades near the edge of the tile, so a rifle knocked beyond it loses that shadow. A separate network estimates contact darkening under debris from each fragment’s footprint and height.
 
 The renderer resolves straight edges, diagonal coverage and contact shadows at the selected world resolution. The contact filter compares ray distances in eight directions at three radii. Quarter-resolution highlights pass through the same two bloom kernels as WebGPU. With multisampled half-float support the scene and meshes blend in linear HDR before one tone curve. Otherwise the browser composites the meshes directly. The shader uses square-root encoded RGBA8 buffers when floating-point color attachments are unavailable.
 
@@ -190,7 +204,7 @@ python3 tools/browser.py --picture build/last.png -- --no-neural --team-soak
 
 The browser checks exercise both GPU selections, automatic fallback, menu pacing and player controls. Chrome emulates phone screens in both orientations and tests simultaneous movement, aiming and firing. The hosted run requires WebGL2 and also checks forced WebGPU when the browser reports the required features.
 
-The WebGL2 damage checks fire through the mouse input path and read the arena before and after tone mapping. They check the memory and temporal toggles, filter execution during movement, the loss of illumination and preservation of the wall pattern when a lamp breaks, two hits on one LCD, the local change in bounced light beside a shattered case and the unchanged light at a second case, a stalled turbine next to a running one, grille damage and debris after a direct hub hit, an overhead lamp, the reflected fighter and its transition to a fallen shadow. A separate check disables floating-point color attachments. The low tier uses a 640 × 360 world target and a 1920 × 1080 drawing buffer.
+The WebGL2 damage checks fire through the mouse input path and read the arena before and after tone mapping. They check the memory and temporal toggles, filter execution during movement, the loss of illumination and preservation of the wall pattern when a lamp breaks, two hits on one LCD, the local change in bounced light beside a partially stripped and then shattered case and the unchanged light at a second case, a stalled turbine next to a running one, grille damage and debris after a direct hub hit, an overhead lamp, the reflected fighter and its transition to a fallen shadow. A separate check disables floating-point color attachments. The low tier uses a 640 × 360 world target and a 1920 × 1080 drawing buffer.
 
 Before the lighting update, a 3v3 match in Chrome 159 on an M2 Max produced these results over 2,400 frames at 1080p and 60 Hz.
 

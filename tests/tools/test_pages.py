@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
 
@@ -172,10 +173,10 @@ class Pages(unittest.TestCase):
                 pages.check_live(site, base)
 
     def test_live_check_retries_transient_errors_and_times_out(self):
-        with patch.object(pages, "check_live", side_effect=[OSError("404"), None]) as check, \
+        with patch.object(pages, "check_live", side_effect=[OSError("404"), IncompleteRead(b""), None]) as check, \
                 patch.object(pages.time, "sleep"):
             pages.verify(self.root, "https://example.org/")
-            self.assertEqual(check.call_count, 2)
+            self.assertEqual(check.call_count, 3)
         with patch.object(pages, "check_live", side_effect=ValueError("stale")), \
                 patch.object(pages.time, "monotonic", side_effect=[0, 800]):
             with self.assertRaisesRegex(ValueError, "stale"):

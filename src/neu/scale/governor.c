@@ -22,6 +22,24 @@ void neu_governor_init(struct neu_governor *governor,
 	neu_governor_set_budget(governor, budget_ms);
 }
 
+void neu_governor_world(struct neu_governor *governor, struct neu_extent top,
+			float budget_ms)
+{
+	struct neu_extent ladder[NEU_GOVERNOR_RUNGS];
+	u32 nr = 0;
+	/* 128 x 72 is the smallest 16:9 step with whole mirror tiles. */
+	BUG_ON(top.width % 128 || top.width * 9 != top.height * 16 ||
+	       top.width > NEU_OUTPUT_WIDTH);
+	for (u16 w = neu_scale_worlds[NEU_TIER_MINIMUM].width; w < top.width;
+	     w += 128) {
+		if (2 * w >= top.width)
+			ladder[nr++] =
+				(struct neu_extent){ w, (u16)(w * 9 / 16) };
+	}
+	ladder[nr++] = top;
+	neu_governor_init(governor, ladder, nr, nr - 1, budget_ms);
+}
+
 void neu_governor_set_budget(struct neu_governor *governor, float budget_ms)
 {
 	BUG_ON(!(isfinite(budget_ms) && budget_ms > 0.0F));

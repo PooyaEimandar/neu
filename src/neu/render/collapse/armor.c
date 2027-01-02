@@ -4,6 +4,7 @@
 #include "neu/base/num.h"
 #include "neu/render/collapse.h"
 #include "neu/render/collapse/four.h"
+#include "neu/render/collapse/dent.h"
 
 #define DT NEU_COLLAPSE_DT
 
@@ -319,6 +320,9 @@ bool neu_armor_trace(struct neu_armor_hit *hit, const struct neu_armor *armor,
 
 	neu_collapse_palette(&palette, body);
 	for (joint = 0; joint < NEU_RIG_PARTS; joint++) {
+		/* Only the local rigid-body simulation has a shootable rifle. */
+		if (joint == NEU_RAGDOLL_RIFLE && !body->solid)
+			continue;
 		part = &armor->parts[joint];
 		if (part->start >= part->end)
 			continue;
@@ -420,6 +424,8 @@ static struct plate nearest_plate(const struct neu_armor *armor,
 	u32 i;
 
 	for (joint = 0; joint < NEU_RIG_PARTS; joint++) {
+		if (joint == NEU_RAGDOLL_RIFLE)
+			continue;
 		part = &armor->parts[joint];
 		ray.origin = neu_four_splat(rays[joint].origin);
 		ray.dir = neu_four_splat(rays[joint].dir);
@@ -433,6 +439,40 @@ static struct plate nearest_plate(const struct neu_armor *armor,
 		}
 	}
 	return best;
+}
+
+/* Yield is cosmetic. Keep the shared shot triangles and the joint solver
+ * unchanged. Freeze the direction before the struck part can spin off. */
+static void dent_plate(struct neu_collapse *body,
+		       const struct neu_palette *pose)
+{
+	const u32 part = sat_u32(body->armor[3]);
+	const struct neu_vec3 at = neu_vec3_load(body->armor);
+	const struct neu_vec3 normal = neu_vec3_load(body->impact_normal);
+	const float incidence =
+		clamp(-neu_vec3_dot(normal, neu_vec3_load(body->direction)),
+		      0.F, 1.F);
+	const float compliance = part == 1 ? .25F : part == 2 ? .45F : .7F;
+	float fatigue = 0.F;
+	float depth, radius;
+
+	if (body->armor[3] < 0.F || part >= NEU_RAGDOLL_RIFLE)
+		return;
+	for (u32 i = 0; i < ARRAY_SIZE(body->scars); i++) {
+		if (body->scars[i][3] != body->armor[3])
+			continue;
+		const struct neu_vec3 d =
+			neu_vec3_sub(at, neu_vec3_load(body->scars[i]));
+		fatigue += fmaxf(0.F, 1.F - neu_vec3_dot(d, d) * 100.F);
+	}
+	depth = .025F *
+		clamp(neu_dent(incidence, compliance, fminf(1.F, fatigue)), 0.F,
+		      1.F);
+	radius = .073F + 1.9F * depth;
+	neu_vec3_store(body->dents[0],
+		       neu_vec3_scale(unrotate(&pose->parts[part], normal),
+				      depth));
+	body->dents[0][3] = 1.F / (radius * radius);
 }
 
 void neu_collapse_strike_armor(struct neu_collapse *body,
@@ -453,6 +493,9 @@ void neu_collapse_strike_armor(struct neu_collapse *body,
 	neu_vec3_store(body->impact_normal, neu_vec3_scale(dir, -1.0F));
 	neu_collapse_palette(&palette, body);
 	for (joint = 0; joint < NEU_RIG_PARTS; joint++) {
+		/* The killing shot was against the fighter, before release. */
+		if (joint == NEU_RAGDOLL_RIFLE)
+			continue;
 		rays[joint] = to_local(&palette.parts[joint], origin, dir);
 		triangle = nearest_in(&nearest, mesh, &mesh->parts[joint],
 				      &rays[joint], REACH_BACK);
@@ -467,6 +510,7 @@ void neu_collapse_strike_armor(struct neu_collapse *body,
 			    joint);
 	}
 	if (isfinite(nearest)) {
+		dent_plate(body, &palette);
 		neu_vec3_store(body->impact,
 			       neu_vec3_add_scaled(origin, dir, nearest));
 		body->has_loose = neu_limb_release(&body->loose, body, &palette,
@@ -553,6 +597,8 @@ void neu_collapse_react(struct neu_collapse *body,
 	struct neu_palette palette;
 
 	memmove(body->scars[1], body->scars[0], 2 * sizeof(body->scars[0]));
+	memmove(body->dents[1], body->dents[0], 3 * sizeof(body->dents[0]));
+	memset(body->dents[0], 0, sizeof(body->dents[0]));
 	memcpy(body->scars[0], body->armor, sizeof(body->armor));
 	memcpy(body->armor, hit->local, sizeof(body->armor));
 	neu_vec3_store(body->impact, hit->position);
@@ -561,6 +607,8 @@ void neu_collapse_react(struct neu_collapse *body,
 	body->impact_age = 0;
 	if (joint >= NEU_RIG_PARTS)
 		return;
+	neu_collapse_palette(&palette, body);
+	dent_plate(body, &palette);
 	if (body->solid) {
 		neu_ragdoll_strike(&body->ragdoll, joint, hit->position,
 				   hit->direction);
@@ -573,7 +621,6 @@ void neu_collapse_react(struct neu_collapse *body,
 			return;
 		}
 	} else {
-		neu_collapse_palette(&palette, body);
 		body->has_loose = neu_limb_release(&body->loose, body, &palette,
 						   joint, mesh);
 		if (body->has_loose)

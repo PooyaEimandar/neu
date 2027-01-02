@@ -570,7 +570,7 @@ inline float3 wallLight(device const uchar4 *codes,constant half4 *weights,Chart
     if(anyOutage(p)){
         transferLoss(x,n,lampsOut(x,n,p,probes,fixtures,lost,false).y,p,banks,rest);
     }
-    half recovered=p[7].z>0?half(bounce(lost,x+.17f*n,p[2].x).b):0.h;
+    half recovered=(p[7].z>0 || p[252].z>0)?half(bounce(lost,x+.17f*n,p[2].x).b):0.h;
     LightTransfer power=transferAt(codes,weights,chart,sheet,uv,banks,rest,p,recovered);
     exposure=power.exposure;
     return light*float3(power.left);
@@ -648,7 +648,7 @@ inline half4 sampleVolume(Ray rayIn,device const VolumeGrid &grid,device const C
             half4 banks=0;
             half2 rest=0;
             if(anyOutage(p))transferLoss(x,n,lampsOut(x,n,p,probes,fixtures,lost,false).y,p,banks,rest);
-            half recovered=p[7].z>0?half(bounce(lost,x+.17f*n,p[2].x).b):0.h;
+            half recovered=(p[7].z>0 || p[252].z>0)?half(bounce(lost,x+.17f*n,p[2].x).b):0.h;
             LightTransfer power=transferAt(codes,weights,chart,hit.sheet,uv,banks,rest,p,recovered);
             left=power.left*power.exposure;
         }else if(lampAware && anyOutage(p))lamps=lampsOut(x,n,p,probes,fixtures,lost);
@@ -677,6 +677,10 @@ inline half4 sampleVolume(Ray rayIn,device const VolumeGrid &grid,device const C
             if(!camera || transfer)rgb*=circuitReflection(id,face,x,p);
             if(!lampAware && !transfer && (id==1 || id==22))rgb*=half(1.f-floorBankLoss(x.xz,p));
         }
+        // The field stores intact cases. Apply the same liner in reflections
+        // and across the transition to the close-range material pass.
+        if(field && chart.meta.z!=0)
+            rgb*=half(caseFinish(x,int(id)-32,p,clamp(hit.t*.0007f,.0003f,.024f)));
         result=rgb;
         distance=hit.t;
         bool live=pitHead(id,face,p)!=0 || id==1 || id==22 || id==8 || id==23 || chart.meta.z!=0 ||
@@ -687,7 +691,7 @@ inline half4 sampleVolume(Ray rayIn,device const VolumeGrid &grid,device const C
             // Restore the scanned grain and add the live specular lobes.
             FloorFinish polish=floorFinish(x,hit.t,facing,map,colors,detail);
             result=rgb*half3(polish.detail)+half3(floorGloss(x,polish.normal,-r.d,polish.rough,p,fixtures)*(BANK_LEVEL*contact));
-            result=mix(result,mirrorAt(mirror,pixel),half(radianceSheen(polish.tex,facing)));
+            result=mix(result,mirrorAt(mirror,pixel,worldRaster(p)),half(radianceSheen(polish.tex,facing)));
         }
         // The treads of the gallery's deck are too fine for the field as well.
         float tread=floorPixel(hit.t,facing);
@@ -741,6 +745,7 @@ kernel void volumeMirror(device half4 *mirror,device const FieldPoint *hits,
     texture2d_array<half> panels [[texture(8)]],texture3d<half> lost [[texture(9)]],uint i [[thread_position_in_grid]]) {
     uint tile=i/32,lane=i%32;
     uint2 block=uint2((tile%(NEU_WORLD_W2/8))*8+lane%8,(tile/(NEU_WORLD_W2/8))*4+lane/8);
+    if(any(block*2>=worldRaster(p)))return;
     uint pixel=~0u;
     for(uint k=0;k<4 && pixel==~0u;k++){
         uint at=(block.y*2+k/2)*NEU_WORLD_W+block.x*2+k%2;
@@ -748,7 +753,7 @@ kernel void volumeMirror(device half4 *mirror,device const FieldPoint *hits,
     }
     half4 seen=half4(0,0,0,-1);
     if(pixel!=~0u){
-        Ray r=bayRay(pixel,p);
+        Ray r=bayRay(pixel,p,rasterOffset(pixel,p));
         FieldPoint hit=hits[pixel];
         float3 x=r.o+r.d*hit.t;
         Ray m=ray(x+float3(0,.002f,0),floorBend(x,r.d,hit.t,map));
@@ -766,7 +771,8 @@ kernel void volumeMirror(device half4 *mirror,device const FieldPoint *hits,
 // What the camera sees. Every pixel of Neural Shading takes the same way.
 kernel void volumeRender(device FieldPoint *hits,constant float4 *p,uint i [[thread_position_in_grid]]) {
     i=fieldTile(i);
-    Ray r=bayRay(i,p);
+    if(outsideRaster(i,p))return;
+    Ray r=bayRay(i,p,rasterOffset(i,p));
     Hit h;
     int past=-1;
     // A ray that passes over the edge of a box goes on behind it.
@@ -791,7 +797,8 @@ kernel void volumeShade(device half4 *dst,device half *depth,device uchar *surfa
     if(i<NEU_WORLD_W*NEU_WORLD_H){
         // Adjacent floor reflections also traverse the grid together.
         i=fieldTile(i);
-        half4 hdr=sampleVolume(bayRay(i,p),grid,sheets,codes,weights,p,shadow,tag,true,
+        if(outsideRaster(i,p))return;
+        half4 hdr=sampleVolume(bayRay(i,p,rasterOffset(i,p)),grid,sheets,codes,weights,p,shadow,tag,true,
                                hits[i],panels,probes,fixtures,lost,map,colors,detail,mirror,i);
         surface[i]=tag;
         dst[i]=hdr;
@@ -821,13 +828,14 @@ kernel void volumeWalls(device half4 *dst,device const FieldPoint *hits,
     texture2d_array<float> colors [[texture(5)]],texture2d_array<float> detail [[texture(6)]],
     texture3d<half> lost [[texture(9)]],uint i [[thread_position_in_grid]]) {
     i=fieldTile(i);
+    if(outsideRaster(i,p))return;
     FieldPoint hit=hits[i];
     uint face=hit.sheet%6;
     Chart chart=sheets[hit.sheet];
     float blend=wallBlend(chart,face,hit.t,p);
     if(blend>=1.f && (chart.meta.w!=1 || p[23].z==0))return;
     int id=int(chart.image.w);
-    Ray r=bayRay(i,p);
+    Ray r=bayRay(i,p,rasterOffset(i,p));
     float3 x=r.o+hit.t*r.d;
     if(chart.meta.w==1 && abs(x.y-1.51f)<=.27f){
         float2 q;
@@ -843,7 +851,7 @@ kernel void volumeWalls(device half4 *dst,device const FieldPoint *hits,
     if(id==Pipe)n=float3(normalize(x.xy-pipeProfile(x.x).xy),0);
     Hit h={hit.t,n,id};
     float4 tex;
-    BayLight l=yardLight<false>(r,h,p,map,probes,finish,colors,detail,0,tex);
+    BayLight l=yardLight<false>(r,h,p,map,probes,finish,colors,detail,0,tex,false,0.f,false);
     uint next=pitHead(uint(id),face,p);
     if(next!=0){
         excavate(l,h,x,r.d,face,next,p);
@@ -886,6 +894,8 @@ kernel void volumeWalls(device half4 *dst,device const FieldPoint *hits,
     float polish=1.f-smoothstep(.32f,.86f,l.surface.rough);
     float3 highlight=min(BANK_LEVEL*spec+STRIP_LEVEL*shine,4.f)*l.surface.ao;
     rgb+=half3((.16f+.66f*polish)*max(highlight-float3(rgb),0.f));
+    if(chart.meta.z!=0)
+        rgb*=half(caseFinish(x,id-32,p,clamp(h.t*.0007f,.0003f,.024f)));
     rgb=airLight(rgb,r,h.t,p,fixtures);
     if(blend>0.f)rgb=mix(rgb,dst[i].xyz,half(blend));
     dst[i]=half4(rgb,half(h.t));

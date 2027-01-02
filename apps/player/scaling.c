@@ -105,7 +105,12 @@ int player_scaling_from_args(struct player_scaling *out, struct neu_err *err)
 				"--upscaler takes bilinear, platform or learned");
 		out->has_upscaler = true;
 	}
+	out->fixed = player_args_has("--fixed-resolution");
 	out->governor = player_args_has("--governor");
+	if (out->fixed && out->governor)
+		return neu_fail(
+			err, -EINVAL,
+			"Choose either --fixed-resolution or --governor");
 	if (out->governor && !NEU_HAS_SECOND_THREAD)
 		return neu_fail(
 			err, -EOPNOTSUPP,
@@ -116,6 +121,60 @@ int player_scaling_from_args(struct player_scaling *out, struct neu_err *err)
 			err, -EINVAL,
 			"--frame-budget takes milliseconds above 0 and up to 1000");
 	return 0;
+}
+
+void player_raster_init(struct player_raster *r,
+			const struct player_scaling *scaling)
+{
+	*r = (struct player_raster){
+		.enabled = !scaling->fixed && !scaling->governor,
+		.budget = scaling->budget_ms,
+	};
+	neu_governor_world(&r->control, neu_scale_world(scaling->tier),
+			   r->budget);
+}
+
+struct neu_extent player_raster_frame(struct player_raster *r,
+				      const struct player_session *s,
+				      double now, double gpu_ms, bool timed)
+{
+	struct neu_governor *g = &r->control;
+	const u32 top = g->n_rungs - 1;
+	const enum player_rate rate = s->pacing.rate;
+	const bool playing = s->playing && !s->smoke && !s->layer &&
+			     rate != PLAYER_RATE_FREE;
+	const double elapsed = now - r->last;
+	if (!r->enabled || !top)
+		return g->ladder[top];
+	if (!playing || r->last == 0 || r->rate != rate || r->mode != s->mode ||
+	    elapsed <= 0 || elapsed > .25) {
+		neu_governor_restart(g);
+		g->rung = top;
+		r->stable_since = now;
+		r->mode = s->mode;
+		r->rate = rate;
+		neu_governor_set_budget(
+			g, r->budget * (rate == PLAYER_RATE_30 ? 2.F : 1.F));
+	} else if (gpu_ms > 0) {
+		r->stable_since = now;
+		neu_governor_record(g, (float)gpu_ms);
+	} else if (!timed) {
+		/* Refresh intervals include the wait for vsync. A steady cadence
+		 * alone says little about headroom. Try one step after 5 s. */
+		const double period = rate == PLAYER_RATE_30 ? 1.0 / 30 :
+							       1.0 / 60;
+		const bool late = elapsed > period * 1.5;
+		if (late)
+			r->stable_since = now;
+		neu_governor_record(g, g->budget * (late ? 1.1F : .95F));
+		if (g->rung < top && now - r->stable_since >= 5) {
+			g->rung++;
+			neu_governor_restart(g);
+			r->stable_since = now;
+		}
+	}
+	r->last = playing ? now : 0;
+	return neu_governor_extent(g);
 }
 
 struct neu_plan player_scaling_plan(const struct player_scaling *scaling,

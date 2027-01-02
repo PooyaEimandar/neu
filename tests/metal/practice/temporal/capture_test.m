@@ -121,7 +121,7 @@ static void sample(struct neu_renderer *r, const struct neu_team_view *view,
 		neu_gpu_run(gpu, e, NEU_KERNEL_mapDecode,
 			    NEU_BUFFERS(buffers[k], map->latent, map->depth,
 					map->weights),
-			    NULL, 0, 128, PIXELS / 128, 1);
+			    state, ARRAY_SIZE(state), 128, PIXELS / 128, 1);
 	}
 	if (r->remember)
 		recall_pair(&pair, r);

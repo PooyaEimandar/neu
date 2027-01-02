@@ -76,8 +76,8 @@ enum {
 
 static struct {
 	GLuint room, gear, vao, instances;
-	GLint camera, rotors, shadows, neural, radiance, room_layer, pass,
-		unlit, banks, overhead, lenses, torn, stress, case_wear,
+	GLint camera, raster, rotors, shadows, neural, radiance, room_layer,
+		pass, unlit, banks, overhead, lenses, torn, stress, case_wear,
 		screens, blackouts, wrecks, readout;
 	GLint scars, codes, mirrored, rig_light, solid_count, linear_output,
 		traced;
@@ -249,7 +249,17 @@ enum {
 
 static struct {
 	struct target world, mirror, glow, spread, resolved, cube;
-	struct target output;
+	struct target output, reduced;
+	bool fixed;
+	u16 active_width;
+	struct {
+		bool valid, open;
+		enum player_mode mode;
+		u8 broken;
+		u64 power, wreck;
+		float eye[3];
+		int pair;
+	} reflection;
 	GLuint source, spread_pass, resolve_pass, finish, msaa;
 	GLint exposure, layer, radiance, aim, stage;
 	bool linear;
@@ -310,7 +320,7 @@ static struct {
 	struct target frame[2], anchor[NEU_ANCHORS];
 	u32 light, tags;
 	GLuint program;
-	GLint operation, cameras;
+	GLint operation, cameras, raster;
 } feedback;
 
 static void history_reset(void)
@@ -352,6 +362,7 @@ static int history_open(struct neu_err *err)
 	glUniform1i(glGetUniformLocation(id, "currentDepth"), DEPTH_UNIT);
 	glUniform1i(glGetUniformLocation(id, "storedLight"), MARK_UNIT);
 	glUniform1i(glGetUniformLocation(id, "storedDepth"), RELIEF_UNIT);
+	feedback.raster = glGetUniformLocation(id, "raster");
 	feedback.operation = glGetUniformLocation(id, "operation");
 	feedback.cameras = glGetUniformLocation(id, "cameras");
 	bind_image(GL_TEXTURE_2D, WORLD_UNIT, film.world.rgb);
@@ -359,7 +370,7 @@ static int history_open(struct neu_err *err)
 	return 0;
 }
 
-enum filter_operation { TEMPORAL, REMEMBER, RECALL };
+enum filter_operation { TEMPORAL, REMEMBER, RECALL, EXPAND };
 static void resolve(const struct target *out, const struct target *input,
 		    const struct target *old, enum filter_operation op,
 		    const s32 *params)
@@ -557,7 +568,7 @@ static int film_open(struct neu_extent size, struct neu_err *err)
 	return 0;
 }
 
-static void draw_room(const struct target *target, int pass)
+static void draw_room(const struct target *target, int pass, bool reuse_depth)
 {
 	glBindFramebuffer(GL_FRAMEBUFFER, target->fb);
 	if (pass >= 2)
@@ -566,7 +577,13 @@ static void draw_room(const struct target *target, int pass)
 					       (GLenum)(pass - 2),
 				       target->rgb, 0);
 	glViewport(0, 0, target->width, target->height);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	/* The floor visibility prepass already wrote exactly this depth.
+     * Reject hidden fragments before running the surface decoder. */
+	if (reuse_depth) {
+		glClear(GL_COLOR_BUFFER_BIT);
+		glDepthFunc(GL_EQUAL);
+	} else
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	glUniform1i(scene.pass, pass);
 	if (pass == 1) {
 		glBindVertexArray(0);
@@ -574,27 +591,102 @@ static void draw_room(const struct target *target, int pass)
 		glBindVertexArray(scene.vao);
 	} else
 		glDrawArraysInstanced(GL_TRIANGLES, 0, 36, scene.count);
+	if (reuse_depth)
+		glDepthFunc(GL_LESS);
 }
 
-static void draw_world(const struct player_session *s, float exposure)
+/* The weapon's environment is in world space. Refresh opposite faces
+ * together, and all six immediately after movement or a lighting change. */
+static void draw_reflection(const struct player_session *s)
 {
-	glBindVertexArray(scene.vao);
-	bind_image(GL_TEXTURE_2D, MIRROR_UNIT, film.glow.rgb);
-	if (s->layer == 0) {
-		if (s->mode == PLAYER_RADIANCE) {
-			glUniform1i(scene.solid_count, scene.count);
-			draw_room(&film.world, -1);
-			bind_image(GL_TEXTURE_2D, MIRROR_UNIT, film.world.rgb);
-			draw_room(&film.mirror, 1);
+	const struct neu_damage *damage = &s->game.damage;
+	const u64 power = neu_practice_power_key(damage);
+	const u64 wreck = neu_practice_wreck_key(damage);
+	const float *p = scene.team.params;
+	const float eye[] = { p[0], p[1], p[18] };
+	const bool all = !film.reflection.valid ||
+			 film.reflection.mode != s->mode ||
+			 film.reflection.open != s->game.open ||
+			 film.reflection.broken != damage->broken ||
+			 film.reflection.power != power ||
+			 film.reflection.wreck != wreck ||
+			 memcmp(film.reflection.eye, eye, sizeof(eye));
+	film.reflection.valid = true;
+	film.reflection.open = s->game.open;
+	film.reflection.broken = damage->broken;
+	film.reflection.mode = s->mode;
+	film.reflection.power = power;
+	film.reflection.wreck = wreck;
+	memcpy(film.reflection.eye, eye, sizeof(eye));
+	for (int face = 0; face < 6; face++)
+		if (all || face / 2 == film.reflection.pair)
+			draw_room(&film.cube, 2 + face, false);
+	film.reflection.pair = (film.reflection.pair + 1) % 3;
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	bind_image(GL_TEXTURE_CUBE_MAP, CUBE_UNIT, film.cube.rgb);
+	glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+}
+
+/* Allocate at most one smaller framebuffer. Subsequent steps only change
+ * the viewport. If memory is tight, keep the existing full-size targets. */
+static struct target world_target(struct neu_extent size)
+{
+	if (film.fixed || size.width == film.world.width)
+		return film.world;
+	if (!film.reduced.fb) {
+		const GLsizei w = film.world.width - 128;
+		film.fixed =
+			!target_open(&film.reduced, w, w * 9 / 16, WORLD_UNIT);
+		bind_image(GL_TEXTURE_2D, WORLD_UNIT, film.world.rgb);
+		bind_image(GL_TEXTURE_2D, DEPTH_UNIT, film.world.depth);
+		if (film.fixed) {
+			glDeleteFramebuffers(1, &film.reduced.fb);
+			glDeleteTextures(1, &film.reduced.rgb);
+			glDeleteTextures(1, &film.reduced.depth);
+			return film.world;
 		}
-		for (int face = 0; face < 6; face++)
-			draw_room(&film.cube, 2 + face);
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		bind_image(GL_TEXTURE_CUBE_MAP, CUBE_UNIT, film.cube.rgb);
-		glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
 	}
+	struct target active = film.reduced;
+	active.width = size.width;
+	active.height = size.height;
+	return active;
+}
+
+static void draw_world(const struct player_session *s, float exposure,
+		       struct neu_extent raster)
+{
+	const struct target world = world_target(raster);
+	const bool traced = !s->layer && s->mode == PLAYER_RADIANCE;
+	glBindVertexArray(scene.vao);
+	glUniform2i(scene.raster, world.width, world.height);
+	bind_image(GL_TEXTURE_2D, MIRROR_UNIT, film.glow.rgb);
+	if (traced) {
+		struct target mirror = film.mirror;
+		mirror.width = world.width / 2;
+		mirror.height = world.height / 2;
+		glUniform1i(scene.solid_count, scene.count);
+		draw_room(&world, -1, false);
+		bind_image(GL_TEXTURE_2D, MIRROR_UNIT, world.rgb);
+		draw_room(&mirror, 1, false);
+	}
+	if (!s->layer)
+		draw_reflection(s);
+	else
+		film.reflection.valid = false;
 	bind_image(GL_TEXTURE_2D, MIRROR_UNIT, film.mirror.rgb);
-	draw_room(&film.world, 0);
+	draw_room(&world, 0, traced);
+	if (world.fb != film.world.fb) {
+		glBindVertexArray(0);
+		glViewport(0, 0, film.world.width, film.world.height);
+		glUseProgram(feedback.program);
+		glUniform2i(feedback.raster, world.width, world.height);
+		glDepthFunc(GL_ALWAYS);
+		resolve(&film.world, &world, &feedback.frame[0], EXPAND, NULL);
+		glDepthFunc(GL_LESS);
+		bind_image(GL_TEXTURE_2D, WORLD_UNIT, film.world.rgb);
+		bind_image(GL_TEXTURE_2D, DEPTH_UNIT, film.world.depth);
+		glUseProgram(scene.room);
+	}
 	filter_world(s);
 	glBindVertexArray(0);
 	glDisable(GL_DEPTH_TEST);
@@ -826,7 +918,7 @@ static void cast_mesh(const struct neu_actor *actor)
 	const struct rig *rig = actor ? &scene.kiln : &scene.kite;
 	glUniform4fv(depth.pose, 15, actor ? actor->pose : scene.team.params);
 	if (actor && neu_actor_fallen(actor))
-		glUniform4fv(depth.bones, 48, actor->bones.parts[0].rows[0]);
+		glUniform4fv(depth.bones, 55, actor->bones.parts[0].rows[0]);
 	glUniform1i(depth.weapon, actor == NULL);
 	glBindVertexArray(rig->vao);
 	glDrawElements(GL_TRIANGLES, rig->count, GL_UNSIGNED_INT, NULL);
@@ -998,7 +1090,7 @@ static void light_rig(const struct rig *rig, const float *pose,
 	glUniform1i(lighting.weapon, rig == &scene.kite);
 	glUniform4fv(lighting.centres, NEU_GEAR_LIGHT_PARTS, rig->centres[0]);
 	if (bones)
-		glUniform4fv(lighting.bones, 48, bones);
+		glUniform4fv(lighting.bones, 55, bones);
 	glBindVertexArray(0);
 	glBindBufferBase(GL_UNIFORM_BUFFER, 1, 0);
 	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, lighting.buffer);
@@ -1019,7 +1111,7 @@ static void prepare_rig(const struct rig *rig, const float *pose,
 	glUseProgram(scene.gear);
 	glUniform4fv(scene.pose, 15, pose);
 	if (bones)
-		glUniform4fv(scene.bones, 48, bones);
+		glUniform4fv(scene.bones, 55, bones);
 }
 
 static int rig_open(struct rig *rig, bool weapon, const struct neu_pack *pack,
@@ -1532,14 +1624,17 @@ static void draw_debris_ranges(const struct neu_debris_events *events,
 
 /* Composite the reflections and flying parts at the same resolution
  * as the actors. They must not be accumulated into room history. */
-static void draw_debris(const struct neu_arena *game, bool radiance,
-			float exposure)
+static void draw_debris(const struct neu_arena *game, bool neural,
+			bool radiance, float exposure)
 {
 	struct neu_debris_events events = {};
 	neu_debris_collect(&events, &game->damage, game->tick,
 			   scene.team.params);
 	if (!events.count)
 		return;
+	if (!neural)
+		for (u32 i = 0; i < events.count; i++)
+			events.items[i].pass = -1.F;
 	upload_debris(&events);
 	glUseProgram(debris.program);
 	glBindVertexArray(debris.vao);
@@ -1559,7 +1654,7 @@ static void draw_debris(const struct neu_arena *game, bool radiance,
 	glDisable(GL_BLEND);
 }
 
-static void draw_impacts(const struct neu_arena *game)
+static void draw_impacts(const struct neu_arena *game, bool neural)
 {
 	float marks[NEU_MARKS][24], hit[NEU_EFFECT_FLOATS];
 	GLsizei n = 0;
@@ -1579,7 +1674,8 @@ static void draw_impacts(const struct neu_arena *game)
 		memcpy(marks[n], hit + 44, 20 * sizeof(float));
 		marks[n][20] = .001F * cavity.radius;
 		marks[n][21] = .001F * cavity.depth;
-		marks[n][22] = marks[n][23] = 0;
+		marks[n][22] = (float)neural;
+		marks[n][23] = 0;
 		n++;
 	}
 	if (!n)
@@ -1600,6 +1696,21 @@ static void draw_impacts(const struct neu_arena *game)
 	glDepthFunc(GL_LESS);
 	glDepthMask(GL_TRUE);
 	glDisable(GL_BLEND);
+}
+
+/* Exercise the fallen rig and its depth pass without drawing to the canvas. */
+static void warm_fall(void)
+{
+	struct neu_fighter_motion *poses __free(free) =
+		neu_zalloc_array(NEU_FIGHTERS, sizeof(*poses));
+	struct neu_round round;
+	struct neu_team_view view = { .round = &round, .poses = poses };
+	neu_practice_fall(&round, poses);
+	neu_team_prepare(&scene.team, &scene.held, &view);
+	cast_depth(false, true, true);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	scene.team = (struct neu_team){};
+	scene.held = (struct neu_held){};
 }
 
 int gl_arena_open(struct neu_extent size, bool *radiance, struct neu_err *err)
@@ -1719,6 +1830,7 @@ int gl_arena_open(struct neu_extent size, bool *radiance, struct neu_err *err)
 	scene.camera = glGetUniformLocation(scene.room, "p");
 	scene.neural = glGetUniformLocation(scene.room, "neural");
 	scene.room_layer = glGetUniformLocation(scene.room, "layer");
+	scene.raster = glGetUniformLocation(scene.room, "raster");
 	scene.pass = glGetUniformLocation(scene.room, "projection");
 	glUniform1i(glGetUniformLocation(scene.room, "mirror"), MIRROR_UNIT);
 	glUniform2f(glGetUniformLocation(scene.room, "resolution"), size.width,
@@ -1744,6 +1856,7 @@ int gl_arena_open(struct neu_extent size, bool *radiance, struct neu_err *err)
 		scene.solid_count =
 			glGetUniformLocation(scene.room, "solidCount");
 	}
+	warm_fall();
 	glViewport(0, 0, size.width, size.height);
 	glEnable(GL_DEPTH_TEST);
 	if (glGetError() != GL_NO_ERROR)
@@ -1820,6 +1933,7 @@ void gl_arena_advance(struct player_session *s)
 {
 	if (s->new_scene || (s->has_team && s->team.camera_changed)) {
 		history_reset();
+		film.reflection.valid = false;
 		scene.held = (struct neu_held){};
 	}
 	if (s->has_team) {
@@ -1840,7 +1954,7 @@ void gl_arena_advance(struct player_session *s)
 
 /* Keep the firing pose from the simulation tick, even at 30 FPS. */
 static void draw_fire(const struct neu_burst *const *shots, u32 count,
-		      bool weapon)
+		      bool weapon, bool neural)
 {
 	if (weapon && !count)
 		return;
@@ -1873,14 +1987,14 @@ static void draw_fire(const struct neu_burst *const *shots, u32 count,
 			float seed = pose[44] * 781.0F + pose[46] * 1543.0F;
 			glUniform4fv(fire.pose, 15, pose);
 			glUniform4f(fire.burst, pose[51], -1.0F,
-				    seed < 0 ? -seed : seed, 0.0F);
+				    seed < 0 ? -seed : seed, (float)neural);
 			glDrawArrays(GL_TRIANGLES, 0, NEU_PARTICLES * 6);
 		}
 	glDepthMask(GL_TRUE);
 	glDisable(GL_BLEND);
 }
 
-void gl_arena_draw(const struct player_session *s)
+void gl_arena_draw(const struct player_session *s, struct neu_extent raster)
 {
 	const struct neu_arena *game = &s->game;
 
@@ -1891,11 +2005,12 @@ void gl_arena_draw(const struct player_session *s)
 	float feet[NEU_FIGHTERS][2];
 	const float *view = scene.team.params;
 	s32 args[NEU_WORLD_ARGS];
-	float rotors[4][4];
+	float rotors[5][4];
 	u32 i;
 
 	neu_practice_world_args(args, view, &game->damage, game->tick);
-	memcpy(rotors, args + NEU_ARG_ROTORS, sizeof(rotors));
+	memcpy(rotors, args + NEU_ARG_ROTORS, 4 * sizeof(rotors[0]));
+	memcpy(rotors[4], args + NEU_ARG_WOBBLE, sizeof(rotors[4]));
 	for (i = 0; i < NEU_FIGHTERS; i++) {
 		const float *pose =
 			i < scene.team.count ? scene.team.actors[i].pose : NULL;
@@ -1904,8 +2019,8 @@ void gl_arena_draw(const struct player_session *s)
 	}
 	const bool weapon = !s->has_team || round->players[camera].alive;
 	const bool radiance = s->mode == PLAYER_RADIANCE && !s->layer;
-	gl_relight(game, caster.id, scene.gear, fire.program, impacts.program,
-		   debris.program);
+	gl_relight(game, neural, caster.id, scene.gear, fire.program,
+		   impacts.program, debris.program);
 	cast_depth(weapon, radiance, !s->layer);
 	if (radiance)
 		shadows(game);
@@ -1919,7 +2034,7 @@ void gl_arena_draw(const struct player_session *s)
 		      (const GLuint *)(args + NEU_ARG_TORN));
 	glUniform4uiv(scene.stress, NEU_MONITORS / 8,
 		      (const GLuint *)(args + NEU_ARG_STRESS));
-	glUniform4uiv(scene.case_wear, (NEU_WORLD_ARGS - NEU_ARG_CASE_WEAR) / 4,
+	glUniform4uiv(scene.case_wear, (NEU_ARG_WOBBLE - NEU_ARG_CASE_WEAR) / 4,
 		      (const GLuint *)(args + NEU_ARG_CASE_WEAR));
 	glUniform4iv(scene.lenses, NEU_LENS_BYTES / 16, args + NEU_ARG_LENSES);
 	glUniform2uiv(scene.screens, NEU_LCD_WORDS / 2, game->damage.screens);
@@ -1935,14 +2050,18 @@ void gl_arena_draw(const struct player_session *s)
 			DIV_ROUND_UP(game->damage.n_wrecks * NEU_WRECK_WORDS,
 				     4),
 			args + NEU_ARG_GLASS);
-	glUniform4fv(scene.rotors, 4, rotors[0]);
+	glUniform4fv(scene.rotors, 5, rotors[0]);
 	glUniform2fv(scene.shadows, NEU_FIGHTERS, feet[0]);
 	glUniform1i(scene.neural, neural);
 	if (scene.radiance >= 0)
 		glUniform1i(scene.radiance, s->mode == PLAYER_RADIANCE);
 	glUniform1i(scene.room_layer, (GLint)s->layer);
 	const bool hdr = film.msaa && !s->layer;
-	draw_world(s, hdr ? 1.F : exposure);
+	if (film.active_width != raster.width) {
+		history_reset();
+		film.active_width = raster.width;
+	}
+	draw_world(s, hdr ? 1.F : exposure, raster);
 
 	if (neural) {
 		glUseProgram(lighting.program);
@@ -1986,10 +2105,10 @@ void gl_arena_draw(const struct player_session *s)
 	const struct neu_burst *shots[NEU_HELD_BURSTS];
 	u32 count = 0;
 	if (s->layer == 0) {
-		draw_debris(game, radiance, hdr ? 1.F : exposure);
+		draw_debris(game, neural, radiance, hdr ? 1.F : exposure);
 		count = neu_held_active(shots, &scene.held);
-		draw_fire(shots, count, false);
-		draw_impacts(game);
+		draw_fire(shots, count, false, neural);
+		draw_impacts(game, neural);
 	}
 	if (weapon) {
 		glClear(GL_DEPTH_BUFFER_BIT);
@@ -1998,7 +2117,7 @@ void gl_arena_draw(const struct player_session *s)
 		glUniform1i(scene.weapon, 1);
 		draw_rig(&scene.kite);
 		if (count) {
-			draw_fire(shots, count, true);
+			draw_fire(shots, count, true, neural);
 			glUseProgram(scene.gear);
 			glBindVertexArray(scene.kite.vao);
 		}

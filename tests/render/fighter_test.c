@@ -29,20 +29,32 @@ NEU_TEST(plates_of_a_fallen_robot_never_change)
 	 */
 	static const u32 expected[NEU_RIG_PARTS] = {
 		692, 2152, 1084, 536, 696, 300, 532, 696,
-		300, 704,  548,	 704, 548, 0,	416, 416,
+		300, 704,  548,	 704, 548, 688, 416, 416,
 	};
 	const struct neu_armor *armor;
+	const struct neu_armor_part *part;
+	u32 body = ~0U;
+	u32 count;
 	u32 i;
 
 	prepare();
 	armor = neu_fighters_armor();
-	CHECK_EQ(armor->count, 10324);
-	CHECK_EQ(neu_crc32(armor->triangles,
-			   armor->count * sizeof(*armor->triangles)),
-		 0xea6624c1);
-	for (i = 0; i < NEU_RIG_PARTS; i++)
-		CHECK_EQ(armor->parts[i].end - armor->parts[i].start,
-			 expected[i]);
+	CHECK_EQ(armor->count, 11012);
+	for (i = 0; i < NEU_RIG_PARTS; i++) {
+		part = &armor->parts[i];
+		count = part->end - part->start;
+		CHECK_EQ(count, expected[i]);
+		if (i == NEU_RAGDOLL_RIFLE) {
+			CHECK_EQ(neu_crc32(&armor->triangles[part->start],
+					   count * sizeof(*armor->triangles)),
+				 0x26c26a50);
+			continue;
+		}
+		body = neu_crc32_update(body, &armor->triangles[part->start],
+					count * sizeof(*armor->triangles));
+	}
+	/* The original body target, including both gloves, stays identical. */
+	CHECK_EQ(~body, 0xea6624c1);
 }
 
 /* A fighter as it is drawn, with nothing of the camera. */
@@ -267,6 +279,76 @@ NEU_TEST(impact_normal_faces_the_shooter_and_stays_at_contact)
 	CHECK_EQ(actor.pose[59], normal.z);
 }
 
+NEU_TEST(a_fall_onto_hands_and_knees_lets_the_trunk_down)
+{
+	/* Rear hits that used to leave the torso and hips up on a flat floor. */
+	static const struct {
+		s32 offset;
+		s32 yaw;
+		s32 pitch;
+	} cases[] = {
+		{ 0, 358000, 3000 },
+		{ 120, 324000, 0 },
+		{ -120, 326000, 0 },
+	};
+	struct neu_fighter_motion m;
+	const struct neu_ragdoll *body = &m.fall.ragdoll;
+	u32 i;
+
+	prepare();
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		strike_solid(&m, (struct neu_pose){ cases[i].offset, -6650, 0 },
+			     (struct neu_pose){ 0, -4300, cases[i].yaw },
+			     cases[i].pitch);
+		settle(&m, 240);
+		CHECK(neu_ragdoll_asleep(body));
+		CHECK_LT(body->pieces[0].at.y, 0.35F);
+		CHECK_LT(body->pieces[1].at.y, 0.40F);
+	}
+}
+
+NEU_TEST(only_a_local_rifle_stops_a_shot_and_rebounds_from_the_floor)
+{
+	const struct neu_pose from = { 0, -6650, 0 };
+	const struct neu_pose at = { 0, -4300, 180000 };
+	const float receiver[] = { 0.092F, 1.49F, 0.395F };
+	struct neu_shot_ray ray = { .direction = { 0.0F, -1.0F, 0.0F } };
+	struct neu_fighter_motion m;
+	const struct neu_ragdoll *body = &m.fall.ragdoll;
+	const struct neu_piece *rifle = &body->pieces[NEU_RAGDOLL_RIFLE];
+	struct neu_palette pose;
+	float height;
+
+	prepare();
+	strike(&m, from, at, 0);
+	pose = palette(&m.fall);
+	place(ray.origin, &pose.parts[NEU_RAGDOLL_RIFLE], receiver);
+	ray.origin[1] += 1.0F;
+	ray.range = 1.1F;
+	CHECK(!neu_fighters_hit_fallen(&m, 1, &ray));
+	neu_collapse_make_solid(&m.fall);
+	CHECK(neu_fighters_hit_fallen(&m, 1, &ray));
+	CHECK_EQ(m.fall.armor[3], (float)NEU_RAGDOLL_RIFLE);
+	CHECK_EQ(m.fall.dents[0][3], 0.F);
+	CHECK_LT(rifle->speed.y, 0.0F);
+
+	strike_solid(&m, from, at, 0);
+	settle(&m, 240);
+	pose = palette(&m.fall);
+	place(ray.origin, &pose.parts[NEU_RAGDOLL_RIFLE], receiver);
+	ray.origin[1] += 1.0F;
+	ray.range = 0.5F;
+	CHECK(!neu_fighters_hit_fallen(&m, 1, &ray));
+	CHECK(neu_ragdoll_asleep(body));
+	height = rifle->at.y;
+	ray.range = 1.1F;
+	CHECK(neu_fighters_hit_fallen(&m, 1, &ray));
+	CHECK_EQ(m.fall.armor[3], (float)NEU_RAGDOLL_RIFLE);
+	CHECK_GT(neu_vec3_len(rifle->spin), 0.0F);
+	settle(&m, 5);
+	CHECK_GT(rifle->at.y, height + 0.02F);
+}
+
 NEU_TEST(shots_take_a_solid_robot_apart_on_the_ground)
 {
 	const struct neu_pose from = { 0, -6650, 0 };
@@ -400,7 +482,8 @@ NEU_TEST(shooting_a_sleeping_detached_part_does_not_restart_the_fall)
 	CHECK_EQ(hit.age, body.age);
 	CHECK_EQ(hit.impact_age, 0);
 	actor = draw(&m);
-	CHECK_EQ(neu_actor_bytes(&actor), 66 * 16);
+	CHECK_EQ(neu_actor_bytes(&actor), 70 * 16);
+	CHECK_EQ(memcmp(actor.dents[1], body.dents[0], sizeof(body.dents[0])), 0);
 	CHECK_EQ(actor.pose[51], 0.0F);
 	CHECK_LE(actor.pose[42], -121.0F);
 	settle(&m, 12);
@@ -426,12 +509,17 @@ NEU_TEST(armor_contact_survives_the_fall)
 	       (struct neu_pose){ 0, -3700, 180000 }, 0);
 	first = draw(&motion);
 	CHECK(first.pose[55] >= 0.0F && first.pose[55] < 13.0F);
+	const float depth = neu_vec3_len(neu_vec3_load(first.dents[0]));
+	CHECK_GT(depth, 0.F);
+	CHECK_LE(depth, .02501F);
+	CHECK_GT(first.dents[0][3], 0.F);
 	joint = sat_u32(first.pose[55]);
 	place(contact, &first.bones.parts[joint], &first.pose[52]);
 	for (i = 0; i < 3; i++)
 		CHECK_LT(fabsf(contact[i] - first.pose[44 + i]), 0.001F);
 	settle(&motion, 120);
 	last = draw(&motion);
+	CHECK_EQ(memcmp(first.dents, last.dents, sizeof(first.dents)), 0);
 	for (i = 52; i < 56; i++)
 		CHECK_EQ(first.pose[i], last.pose[i]);
 	place(end, &last.bones.parts[joint], &first.pose[52]);

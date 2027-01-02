@@ -61,6 +61,7 @@ extern const struct neu_layer
 /* What the arena's network reads and writes. */
 struct neu_practice_map {
 	u32 tags;
+	u32 raster_tags;
 	u32 weights;
 	u32 point_weights;
 	u32 latent;
@@ -209,6 +210,8 @@ struct neu_team_view {
  * below, and may read @plan and @world.
  */
 struct neu_renderer {
+	/* Zero draws at the loaded tier. Smaller widths keep the tier's pitch. */
+	u16 raster_width;
 	/*
 	 * What it was loaded for, and the extent of the world passes in that. A
 	 * different tier needs a new renderer.
@@ -345,6 +348,15 @@ bool neu_renderer_recalled_view(const struct neu_renderer *renderer);
 
 /* Reset between matches. */
 void neu_renderer_reset_scene(struct neu_renderer *renderer);
+
+/* Prepare a disposable fall to exercise the first impact and shadow paths. */
+void neu_practice_fall(struct neu_round *round,
+		       struct neu_fighter_motion *poses);
+int __must_check neu_renderer_warm_fall(struct neu_renderer *r,
+					struct neu_err *err);
+
+/* Change the live world ray count without reloading models or meshes. */
+void neu_renderer_raster(struct neu_renderer *r, struct neu_extent size);
 /* Reset at a spectator's cut, which keeps the remembered views. */
 void neu_renderer_reset_motion(struct neu_renderer *renderer);
 

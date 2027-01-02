@@ -8,9 +8,9 @@ build/release/bin/neu_bench net.session
 build/release/bin/neu_bench frame.frontline   # also frame.frontline-volume, frame.frontline-plain
 ```
 
-The other names are `memory.anchors`, `render.collapse`, [`render.ragdoll`](#fallen-robots), [`render.fracture`](#breaking-scenery), `mesh.load` and `shader.text`, the shaders as the renderer compiles them. The `frame.*` names take `@medium`, `@low` or `@minimum` for the lower tiers. GPU benchmarks read the trained models from `local/arena`; a second argument replaces `local`. With a folder as the third argument they write every 60th frame there as a PPM file, or every n-th with a fourth. [`compare_backends.py`](webgpu.md#tests) uses that. `neu_bench_webgpu` is the same program on WebGPU. There the call does not wait for the GPU, so only `gpu_p50_ms` and `encode_p50_ms` mean something.
+The other names are `memory.anchors`, `render.collapse`, [`render.ragdoll`](#fallen-robots), [`render.fracture` and `render.turbine`](#breaking-scenery), `mesh.load` and `shader.text`, the shaders as the renderer compiles them. The `frame.*` names take `@medium`, `@low` or `@minimum` for the lower tiers. GPU benchmarks read the trained models from `local/arena`; a second argument replaces `local`. With a folder as the third argument they write every 60th frame there as a PPM file, or every n-th with a fourth. [`compare_backends.py`](webgpu.md#tests) uses that. `neu_bench_webgpu` is the same program on WebGPU. There the call does not wait for the GPU, so only `gpu_p50_ms` and `encode_p50_ms` mean something.
 
-A `frame.*` line gives medians over 600 frames, in milliseconds: `gpu_p50_ms` for the GPU (`gpu_p10_ms` is its tenth percentile), `call_p50_ms` for the whole render call, `cpu_p50_ms` for the call without the GPU's time, and `encode_p50_ms` for the CPU's work up to the commit. Its checksum covers every frame, so two builds with the same `check` drew the same pictures. Run the two builds in turn, at least five times, on an idle computer. On a busy one a run can land on the efficiency cores, where `encode_p50_ms` is three times as long with the same program.
+A `frame.*` line gives medians over 600 frames, in milliseconds: `gpu_p50_ms` for the GPU (`gpu_p10_ms` and `gpu_p95_ms` give the tenth and 95th percentiles), `call_p50_ms` for the whole render call, `cpu_p50_ms` for the call without the GPU's time, and `encode_p50_ms` for the CPU's work up to the commit. Its checksum covers every frame, so two builds with the same `check` drew the same pictures. Run the two builds in turn, at least five times, on an idle computer. On a busy one a run can land on the efficiency cores, where `encode_p50_ms` is three times as long with the same program.
 
 `tools/same_code.py` shows without running anything that a change left the code of a frame alone. It compares the machine code of two builds, function by function, and explains itself with `--help`.
 
@@ -64,17 +64,112 @@ The approximate benchmark alone lets the graph shorten a tick to two passes. It 
 
 ## Breaking scenery
 
-One [shared GNN](training.md#freight-cases-lamps-and-lcds) runs on the CPU when a hit damages a case, lamp or LCD. Each object retains four bits of wear per node after its impact marks expire. A release stores eight response bytes, so later impacts cannot redirect airborne pieces. Metal, Vulkan, WebGPU and WebGL2 read the same launch data for debris, shadows and reflections.
+One [shared GNN](training.md#cases-lamps-lcds-and-turbines) runs on the CPU when a hit damages a case, lamp, LCD or turbine. Each object retains four bits of wear per node after its impact marks expire. Each detached panel keeps its own launch time and strain. Each rotor keeps nine blade loads and the indices of the struck blades. Metal, Vulkan, WebGPU and WebGL2 read the same launch data for debris, shadows and reflections.
 
-`build/release/bin/neu_bench render.fracture` cycles through 524,288 predictions across the three shapes with varying prior wear. The median of five release runs on an Apple M2 Max was 142 ns per prediction. This measures inference only. Impact handling, packing and drawing cost extra.
+`build/release/bin/neu_bench render.fracture` cycles through 524,288 predictions across cases, lamps and LCDs with varying prior wear. On an Apple M2 Max, five release runs gave a median of 141 ns per prediction before adding turbine support and 143 ns afterwards. The new `render.turbine` benchmark measured 232 ns for a nine-blade prediction. This measures inference only. Impact handling, packing and drawing cost extra.
 
 | Object | What breaks | Rendered pieces |
 | --- | --- | ---: |
-| Freight case | Earlier hits weaken corners and open seams. The fourth removes cover and releases the panels. | 48 |
+| Freight case | Hits two and three can free one outer plate each. Hit four removes cover and releases the remaining pieces. | 48 total |
 | Lamp | The first breach cuts power and releases a hanging strip. Direct hits and accumulated wear can tear other sections. | 12 initially, then 6 per hit that opens more sections |
 | LCD | Cracks spread across the glass on the first hit. The second blacks out the display and releases 12 shards. Hits three through eight each release six more. | 48 total |
+| Turbine | An off-centre strike shears a blade and bends neighbouring roots. A second strike or a hub hit stalls the rotor. | 48 per strike until stalled |
 
 The counts exclude sparks and dust. Permanent damage follows the ordered impacts. The model influences the appearance of the damage and how pieces move. The existing hit counts and circuit rules determine collision and power, and the network protocol is unchanged.
+
+### Damage replay
+
+Run these from the repository root after building the corresponding targets.
+
+```sh
+build/release/bin/neu_bench frame.frontline-volume@low:bilinear+damage
+build/release/bin/neu_bench_vulkan frame.frontline-volume@low:bilinear+damage
+python3 tests/tools/test_browser.py build/release/site --benchmark-damage webgpu
+python3 tests/tools/test_browser.py build/release/site --benchmark-damage webgl2
+```
+
+The comparison used release builds on one Apple M2 Max. The baseline includes the same robot and rifle physics. Both builds used Low Neural Radiance. Native runs used bilinear upscaling. Each run warmed up for 30 frames and timed 600 frames over two cycles of a case breaking, turbines spinning down and a robot falling. The table reports the median of five runs per build, alternating the order. The timer covers rendering and excludes the simulation.
+
+| Native GPU time in ms | Before p50 | After p50 | Before p95 | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Metal | 1.628 | 1.668 | 3.627 | 3.597 |
+| Vulkan via MoltenVK | 2.671 | 2.970 | 6.122 | 6.074 |
+
+Individual Metal medians ranged from 1.57 to 1.77 ms before and 1.61 to 1.84 ms after. Vulkan varied more, from 2.19 to 3.51 ms before and 2.20 to 3.70 ms after. Those ranges overlap. Vulkan ran through MoltenVK on macOS, so the results do not establish performance on a Linux GPU.
+
+In separate captures of 32 matching frames per build, the mean absolute difference between Metal and Vulkan was 0.012 per colour channel on a 0–255 scale in both builds. Small differences persisted across Metal runs even on the original build.
+
+In Chrome on the same Mac, both builds drew a 640 × 360 world into a 1920 × 1080 buffer at a 60 FPS target. A script froze the bots and used mouse input to strip a case, break it, hit a blade, stall the turbine and shoot a robot. It let recoil settle for 24 ticks before measuring at least 120 canvas submissions per scene. These windows measure the effects after impact and exclude the initial hit. The table reports the median across five scenes in each of two runs with opposite build orders.
+
+| Chrome, before → after | FPS | Frame p50 (ms) | Frame p95 (ms) | GPU query p50 (ms) | GPU query p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebGPU | 59.99 → 60.00 | 16.70 → 16.70 | 17.45 → 17.70 | 3.21 → 3.34 | 5.96 → 5.90 |
+| WebGL2 | 60.00 → 60.00 | 16.70 → 16.70 | 17.25 → 17.65 | 16.67 → 14.46 | 18.94 → 15.70 |
+
+Frame intervals measure time between canvas submissions. GPU queries use the HUD’s WebGPU timestamps or WebGL2 elapsed-time queries. Their scopes differ and the latter can include pipeline waits. Compare each backend with its own baseline. The WebGL2 median query dropped by 2.55 ms in the first run and only 0.36 ms in the reverse run. WebGPU’s change switched sign. Neither result establishes a browser speedup. These desktop runs do not measure phone performance.
+
+### Armour, secondary damage and reflection changes
+
+The next comparison used the build above as the baseline on the same M2 Max. The new build adds armour displacement, falling lamp clips, learned floor reflectance and particle speed. Native timings cover five paired runs of the same 600-frame replay. Chrome ran the five scenes once per build in a headless profile with simulated pointer lock. Both browser builds stayed near 60 FPS.
+
+| Renderer | Measurement | Median (ms), before → after | p95 (ms), before → after |
+| --- | --- | ---: | ---: |
+| Metal | GPU time | 1.563 → 1.677 | 3.419 → 3.654 |
+| Vulkan via MoltenVK | GPU time | 1.926 → 1.935 | 2.543 → 5.054 |
+| WebGPU | Canvas interval | 16.70 → 16.70 | 17.50 → 17.60 |
+| WebGL2 | Canvas interval | 16.70 → 16.70 | 17.60 → 17.40 |
+
+Vulkan p95 ranged from 2.20 to 6.04 ms before and 2.19 to 6.10 ms after. One pair rose by 2.73 ms. The median change within pairs was −0.01 ms. The data cannot establish a repeatable slowdown. Across 63 matching frames, Metal and Vulkan differed by a mean of 0.012 per colour channel on a 0–255 scale.
+
+The replay covers cases, turbines and robots. A separate browser check shoots a cabinet lamp and verifies that the clip cracks the screen underneath. The table excludes that sequence and does not isolate inference cost or predict phone performance.
+
+### Chain reactions and overlapping bounce
+
+Append `+chain` in place of `+damage` to replay the workshop sequence four times. Within each 150-frame cycle, the fourth shot breaks the case at frame 50, the fastener hits the lamp at 76 and the retaining clip cracks the LCD at 103. Set `NEU_FRAME_TRACE=1` to print each timed frame’s GPU, render-call and encoding times after the replay. The browser benchmark includes the chain as its sixth scene and checks that the LCD took damage.
+
+The comparison below uses the preceding armour build as the baseline. Both builds ran on the same M2 Max. Native figures are the medians of five paired 600-frame `+damage` runs. Browser figures use the five shared scenes in headless Chrome with simulated pointer lock, twice per build on WebGPU and three times on WebGL2. Each browser column gives the median across scene runs. Browser intervals measure canvas submissions, including the frame cap.
+
+| Backend | Time in ms | p50 before → after | p95 before → after |
+| --- | --- | ---: | ---: |
+| Metal | GPU | 4.29 → 4.38 | 8.87 → 8.83 |
+| Vulkan via MoltenVK | GPU | 5.91 → 5.86 | 10.66 → 10.65 |
+| WebGPU | Canvas interval | 16.70 → 16.65 | 17.45 → 17.55 |
+| WebGL2 | Canvas interval | 16.70 → 16.70 | 17.50 → 17.40 |
+
+Vulkan p95 ranged from 6.36 to 14.22 ms before and 5.94 to 13.64 ms after. In each build, just 3 of the slowest 150 frames across 3,000 samples coincided with the 80 case and turbine hits. Peaks moved between scenes and runs. These measurements show no repeatable spike on an impact and leave the cause of the wider variation open. WebGL2 GPU queries also varied widely, so use the canvas intervals here to judge pacing.
+
+In a separate `+chain` run the lamp and LCD broke on all four backends. The Metal and Vulkan captures differed by a mean absolute 0.026 per colour channel on a 0–255 scale across 21 matching frames. The original five-scene comparison excludes this new sequence.
+
+### Frame pacing during destruction
+
+These runs compare the chain-reaction build above with a build that warms up the first robot fall before a match, [adjusts world resolution](scaling.md#player-flags) during play and reduces WebGL2 lighting and reflection work. Both used Low Neural Radiance on the same M2 Max. The packaged model data matched byte for byte. The smaller world can look softer under load. Texture dimensions, mip chains and filtering stayed the same.
+
+| Renderer | GPU p50 in ms, before → after | GPU p95 in ms, before → after | Peak GPU in ms, before → after |
+| --- | ---: | ---: | ---: |
+| Metal | 1.99 → 1.73 | 3.86 → 3.57 | 14.30 → 6.44 |
+| Vulkan via MoltenVK | 4.63 → 4.70 | 5.90 → 6.02 | 215.36 → 7.07 |
+| WebGPU | 3.57 → 3.65 | 5.90 → 6.03 | 7.34 → 11.73 |
+| WebGL2 | 15.45 → 11.96 | 19.14 → 17.09 | 44.19 → 59.67 |
+
+Native results use ten alternating pairs of 600 measured frames per renderer after 30 warm-up frames. Five pairs used a fixed world. In the other five the new build used a 12.5 ms GPU target and stayed at 640 × 360 throughout. The table uses medians of per-run percentiles and the highest single sample. The Vulkan baseline had two outliers over 100 ms in one run. Its p95 changed little. The data does not establish a repeatable Vulkan speedup.
+
+Metal’s first fallen-robot frame took 8.40 → 1.67 ms on the GPU. Vulkan’s took 6.22 → 6.21 ms, with mixed results between batches. Across 6,000 frames, native render calls including queue waits exceeded 16.67 ms on 5 → 0 frames for Metal and 33 → 6 for Vulkan. The longest new calls took 6.73 and 22.62 ms respectively. These timings exclude simulation and the extra practice fall during startup. At fixed resolution, 21 matching captures per backend differed from the baseline by less than 0.002 per colour channel on average on a 0–255 scale.
+
+Headless Chrome ran the six damage scenes twice per build in alternating order with simulated pointer lock and a 60 FPS cap. Each scene recorded at least 120 canvas submissions. The table gives medians across the 12 scene runs and the highest query. Both APIs averaged about 60 FPS. Median canvas p95 was 17.35 → 17.40 ms on WebGPU and 17.10 → 17.30 ms on WebGL2. Neither API had a gap over 25 ms. Canvas submission intervals include the cap and cannot establish when a physical display showed a frame.
+
+WebGPU stayed at 640 × 360. WebGL2 stepped down as far as 384 × 216. In a separate 640 × 360 comparison with adaptive resolution disabled, WebGL2 GPU p50 improved from 16.05 to 13.54 ms while p95 rose from 17.60 to 19.07 ms. The peak query reached 72.61 ms during the lamp and LCD sequence. The fixed-size result shows a median gain with variable tail latency. Asynchronous timer queries and canvas intervals measure different parts of the pipeline.
+
+To repeat the comparison, use the damage replay commands above with the following options.
+
+- Native benchmarks keep the selected resolution by default. Set `NEU_FRAME_BUDGET_MS=12.5` to enable adaptation and `NEU_FRAME_TRACE=1` to record each GPU and render-call time.
+- Browser damage benchmarks use live adaptation by default. Append `--fixed-resolution` for the control run. The output includes maximum intervals and counts above 25 ms.
+- For a forced transition, use `NEU_FRAME_BUDGET_MS=1` or add `&--frame-budget&1` to a browser game URL. This exercises the smaller world without changing the texture pack.
+
+### Mobile replay
+
+Run `python3 tests/tools/bench_mobile.py build/release/site` to generate local `bench-webgl2.html` and `bench-webgpu.html` beside the game. Serve that directory on a test network. WebGPU requires a secure context. Open either page in landscape and leave it in the foreground. The replay uses the virtual controller, targets 30 FPS on Low and reports canvas intervals across four shots and both secondary contacts. The page reports a missed LCD as a failure.
+
+In a Chrome touch viewport (844 × 390 CSS pixels at 2× on the Mac), both APIs reached 30 FPS, with p95 intervals of 34.0 ms for WebGPU and 34.2 ms for WebGL2. At a 60 FPS target on the same emulated screen, both builds held about 60 FPS. The p95 intervals were 16.8 → 16.8 ms for WebGPU and 17.4 → 17.6 ms for WebGL2. These figures describe desktop emulation. Physical phone timing remains unverified.
 
 ## Frame pacing
 

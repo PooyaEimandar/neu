@@ -656,6 +656,7 @@ void neu_round_step_with_fallen(struct neu_round *round,
 	if (round->result != NEU_PLAYING)
 		return;
 	round->tick++;
+	neu_damage_advance(&round->damage, round->tick);
 	round->struck = 0;
 	memset(round->eliminated_by, NEU_NOBODY, sizeof(round->eliminated_by));
 	/* Nobody goes out before the shots land. */

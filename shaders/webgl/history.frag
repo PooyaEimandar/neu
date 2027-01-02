@@ -6,7 +6,8 @@ precision highp int;
 uniform highp sampler2D currentLight, currentDepth, storedLight, storedDepth;
 uniform vec4 cameras[31];
 uniform vec4 trust[42]; // 81 halfs padded to 21 vectors per checkpoint
-uniform int operation; // 0 temporal, 1 remember, 2 recall
+uniform ivec2 raster;
+uniform int operation; // 0 temporal, 1 remember, 2 recall, 3 expand
 uniform bool linearTarget;
 out vec4 filtered;
 
@@ -37,6 +38,27 @@ float forwardZ(float depth) {
 void main() {
     ivec2 xy=ivec2(gl_FragCoord.xy);
     ivec2 size=textureSize(currentLight,0),last=size-1;
+    if(operation==3) {
+        // Interpolate colour only within one depth surface. Never filter
+        // surface IDs or depth, which are needed by recall and the rigs.
+        vec2 pos=gl_FragCoord.xy*vec2(raster)/vec2(textureSize(storedLight,0))-.5;
+        ivec2 nearest=ivec2(pos+.5);
+        gl_FragDepth=texelFetch(currentDepth,nearest,0).r;
+        filtered=texelFetch(currentLight,nearest,0);
+        float z=forwardZ(gl_FragDepth);
+        vec2 f=fract(pos);
+        vec4 sum=vec4(0);
+        for(int k=0;k<4;k++){
+            ivec2 q=clamp(ivec2(floor(pos))+ivec2(k%2,k/2),ivec2(0),raster-1);
+            float depth=forwardZ(texelFetch(currentDepth,q,0).r);
+            float weight=(k%2==1?f.x:1.-f.x)*(k>=2?f.y:1.-f.y);
+            if(abs(depth-z)<.02+.04*z)
+                sum+=vec4(decode(texelFetch(currentLight,q,0).rgb),1)*weight;
+        }
+        vec3 rgb=sum.rgb/max(sum.a,.001);
+        filtered.rgb=linearTarget?rgb:.5*sqrt(rgb);
+        return;
+    }
     vec4 now=texelFetch(currentLight,xy,0);
     filtered=now;
     gl_FragDepth=texelFetch(currentDepth,xy,0).r;

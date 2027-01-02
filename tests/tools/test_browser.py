@@ -224,7 +224,153 @@ def pointer_fallback(page, url, backend, denial):
     wait(page, "requests === 4 && document.body.innerText.includes('Hold Shift')")
 
 
-def fixture_damage(page, url):
+def damage_clock(backend, track=False):
+    """Observe the same GPU queries as the HUD, without forcing a readback."""
+    common = """
+        window.samples = null;
+        window.ticksSince = start => (gameTick() - start + 3600) % 3600;
+        const frame = () => { if (samples) samples.frames.push(performance.now()); };
+    """
+    if backend == "webgl2":
+        return common + """
+            const gl = WebGL2RenderingContext.prototype, draw = gl.drawArraysInstanced;
+            gl.drawArraysInstanced = function(...args) {
+                if (!window.camera && args[2] === 36) {
+                    const program = this.getParameter(this.CURRENT_PROGRAM);
+                    const loc = key => this.getUniformLocation(program, key);
+                    if (loc('projection')) {
+                        const p = loc('p'), pitch = loc('p[3]'), tick = loc('readout');
+                        window.camera = () => [...this.getUniform(program, p), this.getUniform(program, pitch)[0]];
+                        window.gameTick = () => this.getUniform(program, tick)[0];
+                        window.damagedScreens = () => this.getUniform(program, tick)[1];
+                    }
+                }
+                return draw.apply(this, args);
+            };
+            const triangle = gl.drawArrays, query = gl.getQueryParameter;
+            gl.drawArrays = function(...args) {
+                if (samples && args[2] === 3 && !this.getParameter(this.FRAMEBUFFER_BINDING)) frame();
+                return triangle.apply(this, args);
+            };
+            gl.getQueryParameter = function(q, key) {
+                const ns = query.call(this, q, key);
+                if (samples && key === this.QUERY_RESULT && ns > 0) samples.gpu.push(ns / 1e6);
+                return ns;
+            };
+        """
+    if track:
+        common += "const trackTicks = true;"
+    else:
+        common += "const trackTicks = false;"
+    return common + """
+        const write = GPUQueue.prototype.writeBuffer;
+        GPUQueue.prototype.writeBuffer = function(buffer, offset, data, ...args) {
+            // World argument blocks are aligned to 256 bytes. Check both
+            // camera axes and the minute clock before following a block.
+            if ((!samples || trackTicks) && data.buffer && data.byteLength >= 4048 && (buffer.usage & GPUBufferUsage.UNIFORM)) {
+                const f = new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4);
+                for (let i = 0; i + 1012 <= f.length; i += 64) {
+                    const tick = f[i+95];
+                    if (Math.abs(f[i+2]**2 + f[i+3]**2 - 1) < .0001 &&
+                        Math.abs(f[i+12]**2 + f[i+13]**2 - 1) < .0001 &&
+                        Math.abs(f[i]) < 18 && Math.abs(f[i+1]) < 22 &&
+                        Number.isInteger(tick) && tick >= 0 && tick < 3600) {
+                        const pose = [...f.slice(i, i+4), f[i+12]];
+                        window.camera = () => pose;
+                        window.gameTick = () => tick;
+                        const screens = f[i+94];
+                        window.damagedScreens = () => screens;
+                        break;
+                    }
+                }
+            }
+            return write.call(this, buffer, offset, data, ...args);
+        };
+        const current = GPUCanvasContext.prototype.getCurrentTexture;
+        GPUCanvasContext.prototype.getCurrentTexture = function() {
+            frame();
+            return current.call(this);
+        };
+        // end_times in gpu/webgpu/frame.c resolves two 64-bit timestamps.
+        const map = GPUBuffer.prototype.getMappedRange;
+        GPUBuffer.prototype.getMappedRange = function(...args) {
+            const range = map.apply(this, args);
+            if (samples && range.byteLength === 16) {
+                const pair = new BigUint64Array(range);
+                if (pair[1] > pair[0]) samples.gpu.push(Number(pair[1] - pair[0]) / 1e6);
+            }
+            return range;
+        };
+    """
+
+
+def workshop(start, aim, walk, page):
+    # Drive a fastener from the workshop case through the lamp above
+    # the LCD. Aim through the case from the actual stopping position.
+    start()
+    aim(0, 0, 1.5)
+    for code, target in [("KeyA", "camera()[0] < -4.4"), ("KeyW", "camera()[1] > -13.35"),
+                         ("KeyA", "camera()[0] < -6.55"), ("KeyW", "camera()[1] > -8.25")]:
+        walk(code, target)
+    x, z = page.value("camera().slice(0,2)")
+    aim(-8.15, z + (-7.5 / .922 - z) * (-8.15 - x) / (-12.05 - x), 1.09)
+
+
+def benchmark_damage(page, backend, start, aim, walk, shoot):
+    def measure(scene, fire=False):
+        page.value("void (window.samples = {frames: [], gpu: []})")
+        if fire:
+            # Include the fourth shot and both secondary contacts.
+            for kind in ("mousePressed", "mouseReleased"):
+                page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
+        wait(page, "samples.frames.length >= 120")
+        data = page.value("(() => {const d = samples; samples = null; return d;})()")
+        frames = data["frames"]
+        intervals = [b - a for a, b in zip(frames, frames[1:])]
+        print(backend, scene, f"fps={1000/statistics.mean(intervals):.2f}", end="")
+        for name, values in (("frame", intervals), ("gpu", data["gpu"])):
+            if values:
+                p95 = sorted(values)[math.ceil(.95 * len(values)) - 1]
+                print(f" {name}_n={len(values)} {name}_p50_ms={statistics.median(values):.3f}"
+                      f" {name}_p95_ms={p95:.3f} {name}_max_ms={max(values):.3f}"
+                      f" {name}_over_25_ms={sum(t > 25 for t in values)}", end="")
+        print(flush=True)
+
+    start()
+    aim(0, 0, 1.5)
+    walk("KeyA", "camera()[0] < -4.15")
+    walk("KeyW", "camera()[1] > -6")
+    aim(-2.1, -2.3, .78)
+    for ammo in (11, 10, 9):
+        shoot(ammo)
+    measure("panel")
+    shoot(8)
+    measure("case")
+    start()
+    aim(0, 0, 1.5)
+    walk("KeyD", "camera()[0] > 4.15")
+    walk("KeyW", "camera()[1] > -5.35")
+    walk("KeyD", "camera()[0] > 6.09")
+    walk("KeyW", "camera()[1] > -.67")
+    aim(7.8, -.795, 1.35)
+    shoot(11)
+    measure("turbine")
+    aim(7.8, -.53, .86)
+    shoot(10)
+    measure("stall")
+    start()
+    aim(-2.35, -18.75, 1.36)
+    shoot(11)
+    aim(-2.35, -18.75, .26)
+    measure("fallen")
+    workshop(start, aim, walk, page)
+    for ammo in (11, 10, 9):
+        shoot(ammo)
+    measure("chain", fire=True)
+    wait(page, "damagedScreens() === 1")
+
+
+def fixture_damage(page, url, benchmark=None, fixed_resolution=False):
     """Fire through the normal input path. Compare the world and final canvas."""
     setup = """
         const gl = WebGL2RenderingContext.prototype, draw = gl.drawArraysInstanced;
@@ -265,6 +411,7 @@ def fixture_damage(page, url):
                 window.damageWords = (key, count) => Array.from({length: count}, (_, i) =>
                     [...this.getUniform(program, this.getUniformLocation(program, key+'['+i+']'))]).flat();
                 window.gameTick = () => this.getUniform(program, readout)[0];
+                window.damagedScreens = () => this.getUniform(program, readout)[1];
                 // The LCD clock runs at 60 Hz and wraps once a minute.
                 window.ticksSince = start => (gameTick() - start + 3600) % 3600;
                 window.camera = () => [...this.getUniform(program, p), this.getUniform(program, pitch)[0]];
@@ -366,10 +513,20 @@ def fixture_damage(page, url):
         }
     """
 
+    backend = benchmark or "webgl2"
+    if benchmark:
+        setup = damage_clock(backend)
+
     def start(capture=True):
         policy = "" if capture else "Element.prototype.requestPointerLock = undefined;"
-        check(page, url, "?gpu=webgl2&--tier&low&--neural-radiance", "webgl2", setup + policy)
-        assert page.value("window.roomSize") == [640, 360]
+        # The raw lamp and LCD probes compare the same pixels before and
+        # after impact. Keep their sampling grid constant across shots.
+        fixed = "&--fixed-resolution" if fixed_resolution or not benchmark else ""
+        check(page, url, f"?gpu={backend}&--tier&low&--neural-radiance{fixed}", backend, setup + policy)
+        if benchmark:
+            wait(page, "!!window.camera")
+        else:
+            assert page.value("window.roomSize") == [640, 360]
         # Queue both keys before the first simulation tick. Waiting for pointer
         # lock first can freeze a teammate in the route out of spawn.
         page.value("""
@@ -378,7 +535,8 @@ def fixture_damage(page, url):
                     window.dispatchEvent(new KeyboardEvent(type, {code}));
         """)
         wait(page, "!!document.pointerLockElement" if capture else "!document.getElementById('mouseHint').hidden")
-        wait(page, "document.body.innerText.includes('GL NR')")
+        if backend == "webgl2":
+            wait(page, "document.body.innerText.includes('GL NR')")
         wait(page, "document.body.innerText.includes('NPCs frozen')")
 
     def wait_ticks(ticks):
@@ -433,6 +591,9 @@ def fixture_damage(page, url):
             page.call("Input.dispatchMouseEvent", type=kind, x=460, y=260, button="left", clickCount=1)
         wait(page, f"document.body.innerText.includes('{remaining:02} / 12')")
         wait_ticks(24)  # Let recoil and flash settle for 0.4 game seconds.
+
+    if benchmark:
+        return benchmark_damage(page, backend, start, aim, walk, shoot)
 
     start()
     # Face the blue spawn wall. The support arm used to fill the left
@@ -508,6 +669,14 @@ def fixture_damage(page, url):
     key(page, "Digit0")
     wait(page, "neuralEnabled() && rigLights > 0")
 
+    # Shoot the lamp above the next intact LCD. The retaining clip
+    # reaches the glass after 27 ticks, with no shot at the screen.
+    before = page.value("damagedScreens()")
+    aim(-12.05, -7.5 / .922, 2.64)
+    shoot(1)
+    wait_ticks(8)
+    assert page.value("damagedScreens()") == before + 1, "clip missed the LCD below the lamp"
+
     # The long coolant face has 18 mm fins between the central risers.
     # At this range a 40-pixel patch resolves several fins. Sampling only
     # the distant lighting field used to merge them into one broad stripe.
@@ -532,6 +701,13 @@ def fixture_damage(page, url):
     assert page.value("fragments === 18 && damageWords('torn',6).some(Boolean)")
     assert page.value("document.querySelector('canvas').getContext('webgl2').getError()") == 0
 
+    workshop(start, aim, walk, page)
+    for ammo in (11, 10, 9, 8):
+        shoot(ammo)
+    wait_ticks(38)  # Includes the flight and the clip dropping onto the LCD.
+    assert page.value("damagedScreens()") == 1, "case missed lamp or clip missed LCD"
+    assert page.value("[debris, fragments]") == [2, 60]
+
     # A shattered case leaves the room mesh and produces 48 pieces.
     start()
     aim(0, 0, 1.5)
@@ -546,6 +722,11 @@ def fixture_damage(page, url):
         if ammo > 8:
             assert page.value("damageWords('caseWear',2)[0] !== 0")
             assert page.value("solids") == before
+        if ammo == 9:
+            assert page.value("damageWords('caseWear',4)[8] !== 0 && debris === 1")
+            partial = page.value("caseLight(63,73)")
+            assert 0 < partial[1] < south[1] and partial[2] > 0, (partial, south)
+            assert page.value("caseLight(80,94)") == north
     assert page.value("solids") == before - 1
     assert page.value("[debris, fragments]") == [1, 48]
     opened = page.value("caseLight(63,73)")
@@ -564,6 +745,7 @@ def fixture_damage(page, url):
     assert page.value("rotor(0)[1] > 0 && rotor(0)[2] < 0")
     shoot(11)
     assert page.value("rotor(0)[2] >= 0 && rotor(0)[3] === -1 && debris === 1")
+    assert page.value("damageWords('caseWear',4)[14] !== 0 && damageWords('caseWear',4)[15] === 0")
     aim(7.8, -.53, .86)
     shoot(10)
     wait(page, "rotor(0)[1] === 0 && rotor(0)[3] !== -1", timeout=4)
@@ -918,7 +1100,7 @@ def desktop_controller(page):
     page.value("localStorage.removeItem('frontline.controllerHand')")
 
 
-def main(site, hosted=False):
+def main(site, hosted=False, benchmark=None, fixed_resolution=False):
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(serve(site))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -926,6 +1108,8 @@ def main(site, hosted=False):
         url = f"http://127.0.0.1:{server.server_port}/"
         page = Browser("about:blank", size=(960, 540))
         stack.callback(page.close)
+        if benchmark:
+            return fixture_damage(page, url, benchmark, fixed_resolution)
         no_gpu = "Object.defineProperty(navigator,'gpu',{value:undefined});"
         # The hosted Mac can take longer than the automatic 15 s fallback.
         # Keep that fallback real. Also require a frame from forced WebGPU
@@ -1041,5 +1225,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path)
     parser.add_argument("--hosted", action="store_true", help="allow automatic fallback on virtual GPUs")
+    parser.add_argument("--benchmark-damage", choices=("webgpu", "webgl2"), help="time six damage scenes only")
+    parser.add_argument("--fixed-resolution", action="store_true", help="keep the damage benchmark at the selected tier")
     args = parser.parse_args()
-    main(args.site.resolve(), args.hosted)
+    if args.fixed_resolution and not args.benchmark_damage:
+        parser.error("--fixed-resolution requires --benchmark-damage")
+    main(args.site.resolve(), args.hosted, args.benchmark_damage, args.fixed_resolution)

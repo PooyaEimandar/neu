@@ -78,7 +78,7 @@ inline float2 turbinePoint(float u,float y) {
 // 70 mm further in. Nine swept blades narrow towards the tips. Their pitch
 // changes across the chord, so the highlight travels over the curved steel.
 inline void turbineRotor(thread Surface &s,float2 q,float2 slope,float aa,
-                         float4 rotor,float4 holes) {
+                         float4 rotor,float4 holes,uint stress,float2 wobble) {
     float radius=length(q);
     bool struck=rotor.z>=0.f;
     bool stalled=rotor.w!=-1.f;
@@ -94,13 +94,14 @@ inline void turbineRotor(thread Surface &s,float2 q,float2 slope,float aa,
     float2 guardPoint=q;
     float2 v=q+.070f*slope;
     if(struck){
+        v+=wobble;
         float2 delta=q-holes.xy;
         if(rotor.w>=0.f && distance(q,holes.zw)<length(delta))delta=q-holes.zw;
         tear=length(delta)-(stalled?.225f:.137f);
         if(stalled){
             tear=min(tear,radius-.324f);
             // Bearing drops out of true as the impeller winds down.
-            v+=float2(.03f,.065f)+.17f*rotor.y*float2(cos(rotor.x),sin(rotor.x));
+            v+=float2(.03f,.065f);
         }
         float buckle=1.f-smoothstep(-.02f,.19f,tear);
         float2 kink=sin(q.yx*float2(39.f,58.f)+q*24.f);
@@ -112,7 +113,7 @@ inline void turbineRotor(thread Surface &s,float2 q,float2 slope,float aa,
     float span=saturate((r-.15f)/.526f);
     // Integrate half a frame of travel. A stopped blade has no motion blur.
     float speed=rotor.y;
-    float angle=atan2(radial.y,radial.x)-.55f*powr(span,1.4f);
+    float angle=atan2(radial.y,radial.x)-.55f*(span*sqrt(span)*.6f+span*sqrt(sqrt(span))*.4f);
     float pitch=angle*(9.f/(2.f*M_PI_F))-rotor.x+.5f;
     float blade=fract(pitch)-.5f;
     float chord=.375f-.0875f*span;
@@ -126,14 +127,13 @@ inline void turbineRotor(thread Surface &s,float2 q,float2 slope,float aa,
     if(struck){
         float slot=floor(pitch);
         slot-=9.f*floor(slot/9.f);
-        // The first hit shears a vane. On seizure, its neighbors fold
-        // into the duct, leaving an uneven row of bright broken roots.
-        float offset=slot-rotor.z;
-        offset-=9.f*floor(offset/9.f);
-        bool snapped=slot==rotor.z || slot==rotor.w ||
-                     (stalled && (offset==1.f || offset==4.f || offset==6.f));
-        if(snapped || stalled){
-            float reach=snapped?.235f:.548f;
+        // Three bits per blade. The same strain travels with the
+        // impeller during run-down and remains after it stops.
+        float strain=float((stress>>(3u*uint(slot)))&7u)/7.f;
+        bend+=radial*(strain*span*(.35f+.65f*t));
+        bool snapped=slot==rotor.z || slot==rotor.w || strain>.52f || (stalled && strain>.27f);
+        if(snapped || stalled || strain>0.f){
+            float reach=snapped?.32f-.14f*strain:(stalled?.56f:.71f)-.21f*strain;
             float fracture=reach+.072f*sin(5.f*slot)+.13f*blade+
                            .026f*sin(33.f*blade)+.014f*sin(62.f*blade);
             cover*=1.f-smoothstep(fracture-aa,fracture+aa,r);
@@ -214,9 +214,31 @@ inline Surface boxSurface(BoxFace f,Hit h,float3 x,float3 band,float aa) {
 
 // Dents pull the pressed seams apart near the most heavily loaded corners.
 // All six cargo cases are 1.12 m high.
-inline float caseFinish(float3 pos,float4 box,uint wear,float aa) {
+inline float caseFinish(float3 pos,int block,constant float4 *p,float aa) {
+    int i=block<4?block-2:block-34;
+    uint wear=as_type<uint>(p[251+i/4][i%4]);
+    uint peeled=as_type<uint>(p[253+i/4][i%4]);
+    float4 box=yardBoxes[block];
     if(wear==0u)return 1.f;
     float2 mid=(box.xy+box.zw)*.5f;
+    // Expose the ribbed liner beneath a detached skin. Numbering matches
+    // the lid and wall plates in debrisVertex.
+    if(peeled!=0u){
+        float2 uv=clamp((pos.xz-box.xy)/(box.zw-box.xy),float2(0.f),float2(.99999f));
+        bool lid=pos.y>1.119f;
+        bool side=min(uv.x,1.f-uv.x)<min(uv.y,1.f-uv.y);
+        float along=side?uv.y*3.f:uv.x*5.f;
+        uint panel=lid?uint(uv.x*4.f)+4u*uint(uv.y*2.f):
+            8u+((side?uv.x:uv.y)>.5f?8u:0u)+(side?5u:0u)+uint(along);
+        if((peeled&(1u<<panel))!=0u){
+            float2 local=lid?fract(uv*float2(4.f,2.f)):float2(fract(along),pos.y/1.12f);
+            float2 edgeDist=min(local,1.f-local);
+            float border=min(edgeDist.x,edgeDist.y);
+            float rib=abs(fract(local.y*9.f)-.5f);
+            float cavity=.12f+.17f*smoothstep(.30f,.38f,rib);
+            return mix(1.3f,cavity,smoothstep(.012f,.038f+aa,border));
+        }
+    }
     uint node=(pos.x>mid.x?1u:0u)+(pos.z>mid.y?2u:0u)+(pos.y>.56f?4u:0u);
     float load=float((wear>>(4u*node))&15u)/15.f;
     float2 rim=min(pos.xz-box.xy,box.zw-pos.xz);

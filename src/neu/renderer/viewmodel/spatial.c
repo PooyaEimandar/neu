@@ -184,7 +184,8 @@ static void add_region(struct work *work, bool known,
 
 /* What changed from the state of @field to @lamps and @cases. */
 static void find_work(struct work *work, const struct neu_spatial *field,
-		      const u32 lamps[NEU_WALL_WORDS + 1], u32 cases)
+		      const u32 lamps[NEU_WALL_WORDS + 1], u32 cases,
+		      const s32 *peeled)
 {
 	struct neu_region region;
 	bool dark = false;
@@ -204,8 +205,11 @@ static void find_work(struct work *work, const struct neu_spatial *field,
 		}
 	}
 	/* A case shields bounced light even with every lamp on. */
-	for (changed = cases ^ field->cases; changed != 0;
-	     changed &= changed - 1) {
+	changed = cases ^ field->cases;
+	for (w = 0; w < NEU_CASES; w++)
+		if (field->peeled[w] != (u32)peeled[w])
+			changed |= BIT(w);
+	for (; changed != 0; changed &= changed - 1) {
 		known = neu_region_case(&region, __ffs(changed), dark);
 		add_region(work, known, &region);
 	}
@@ -241,7 +245,8 @@ void neu_spatial_relight(struct neu_spatial *field, const struct neu_gpu *gpu,
 	memcpy(lamps, world_args + NEU_ARG_LAMPS, NEU_WALL_WORDS * 4);
 	lamps[NEU_WALL_WORDS] = (u32)world_args[NEU_ARG_BANKS + 4];
 	if (!work.all)
-		find_work(&work, field, lamps, cases);
+		find_work(&work, field, lamps, cases,
+			  world_args + NEU_ARG_PEELED);
 	if (work.all || work.nr > 0) {
 		field->unsure = true;
 		enc = neu_compute_begin(cmd);
@@ -251,6 +256,8 @@ void neu_spatial_relight(struct neu_spatial *field, const struct neu_gpu *gpu,
 	}
 	memcpy(field->lamps, lamps, sizeof(lamps));
 	field->cases = cases;
+	memcpy(field->peeled, world_args + NEU_ARG_PEELED,
+	       sizeof(field->peeled));
 }
 
 void neu_spatial_submitted(struct neu_spatial *field)

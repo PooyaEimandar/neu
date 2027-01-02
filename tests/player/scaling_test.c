@@ -90,6 +90,20 @@ NEU_TEST(an_explicit_upscaler_changes_only_the_upscaler)
 	}
 }
 
+NEU_TEST(fixed_resolution_excludes_tier_switches)
+{
+	static char *flags[] = { "player", "--fixed-resolution", "--governor" };
+	struct player_scaling s;
+	struct neu_err err;
+
+	player_args_init(ARRAY_SIZE(flags) - 1, flags);
+	CHECK_OK(player_scaling_from_args(&s, &err), &err);
+	CHECK(s.fixed && !s.governor);
+	player_args_init(ARRAY_SIZE(flags), flags);
+	CHECK_EQ(player_scaling_from_args(&s, &err), -EINVAL);
+	player_args_init(0, NULL);
+}
+
 NEU_TEST(the_governor_needs_a_second_thread)
 {
 	static char *flags[] = { "player", "--tier", "low", "--governor" };
@@ -186,4 +200,76 @@ NEU_TEST_IGNORED(tier_switch_loads_the_next_tier_off_the_frame_loop)
 			 &err);
 		neu_renderer_destroy(&next);
 	}
+}
+
+NEU_TEST(live_raster_tracks_pressure_only_during_capped_play)
+{
+	struct player_scaling flags = PLAYER_SCALING_INIT;
+	struct player_raster raster;
+	struct player_session *s __free(free) = neu_zalloc(sizeof(*s));
+	struct neu_extent size = {};
+	double now = 1;
+
+	flags.tier = NEU_TIER_LOW;
+	s->playing = true;
+	player_raster_init(&raster, &flags);
+	for (u32 i = 0; i < 65; i++) {
+		now += 1.0 / 60;
+		size = player_raster_frame(&raster, s, now, i == 1 ? 70 : 5,
+					   true);
+	}
+	CHECK_EQ(size.width, 640);
+	for (u32 i = 0; i < 16; i++) {
+		now += 1.0 / 60;
+		size = player_raster_frame(&raster, s, now, 16, true);
+	}
+	CHECK_EQ(size.width, 512);
+	CHECK_EQ(size.height, 288);
+	for (u32 i = 0; i < 64; i++) {
+		now += 1.0 / 60;
+		size = player_raster_frame(&raster, s, now, 4, true);
+	}
+	CHECK_EQ(size.width, 640);
+	for (u32 i = 0; i < 16; i++) {
+		now += 1.0 / 60;
+		size = player_raster_frame(&raster, s, now, 40, true);
+	}
+	CHECK_EQ(size.width, 384);
+	s->layer = 1;
+	CHECK_EQ(player_raster_frame(&raster, s, now + .01, 40, true).width,
+		 640);
+	s->layer = 0;
+	s->pacing.rate = PLAYER_RATE_30;
+	for (u32 i = 0; i < 40; i++) {
+		now += 1.0 / 30;
+		size = player_raster_frame(&raster, s, now, 20, true);
+	}
+	CHECK_EQ(size.width, 640);
+}
+
+NEU_TEST(live_raster_distinguishes_absent_and_pending_timestamps)
+{
+	struct player_scaling flags = PLAYER_SCALING_INIT;
+	struct player_raster raster;
+	struct player_session *s __free(free) = neu_zalloc(sizeof(*s));
+	struct neu_extent size = {};
+	double now = 1;
+
+	flags.tier = NEU_TIER_LOW;
+	s->playing = true;
+	player_raster_init(&raster, &flags);
+	for (u32 i = 0; i < 40; i++)
+		size = player_raster_frame(&raster, s, now += .033, 0, true);
+	CHECK_EQ(size.width, 640);
+	for (u32 i = 0; i < 32; i++)
+		size = player_raster_frame(&raster, s, now += .033, 0, false);
+	CHECK_EQ(size.width, 384);
+	for (u32 i = 0; i < 320; i++)
+		size = player_raster_frame(&raster, s, now += .0167, 0, false);
+	CHECK_EQ(size.width, 512);
+	flags.fixed = true;
+	player_raster_init(&raster, &flags);
+	for (u32 i = 0; i < 40; i++)
+		size = player_raster_frame(&raster, s, now += .033, 100, true);
+	CHECK_EQ(size.width, 640);
 }

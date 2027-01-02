@@ -1007,7 +1007,7 @@ vec3 floorFinish(vec3 rgb,vec3 view,float dist,float facing,float contact){
     // Bilinear reconstruction in linear light. A block without visible
     // ground must contribute neither colour nor weight across a silhouette.
     vec2 pos=gl_FragCoord.xy*.5-.5;
-    ivec2 lo=ivec2(floor(pos)),last=textureSize(mirror,0)-1;
+    ivec2 lo=ivec2(floor(pos)),last=raster/2-1;
     vec2 phase=fract(pos);
     vec4 sum=vec4(0);
     for(int k=0;k<4;k++) {

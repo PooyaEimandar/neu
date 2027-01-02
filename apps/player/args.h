@@ -7,7 +7,7 @@
 
 #include "neu/base/kernel.h"
 
-enum { PLAYER_ARGS_SWITCHES = 28, PLAYER_ARGS_VALUES = 10 };
+enum { PLAYER_ARGS_SWITCHES = 29, PLAYER_ARGS_VALUES = 10 };
 
 /* The flags the player reads by themselves, sorted. */
 extern const char *const player_args_switches[PLAYER_ARGS_SWITCHES];

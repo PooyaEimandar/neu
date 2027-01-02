@@ -59,6 +59,11 @@ void neu_governor_init(struct neu_governor *governor,
 		       const struct neu_extent *ladder, u32 n_rungs, u32 start,
 		       float budget_ms);
 
+/* A live 16:9 ladder within the loaded tier, down to the minimum tier
+ * or half the original width, whichever is larger. */
+void neu_governor_world(struct neu_governor *governor, struct neu_extent top,
+			float budget_ms);
+
 /*
  * Record one frame's GPU time and return the rung for the next frame.
  * Non-finite or negative times (no timing available) are ignored.

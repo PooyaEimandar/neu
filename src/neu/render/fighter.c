@@ -11,9 +11,6 @@
 /* A run's displacement per tick, in metres. */
 #define RUN_STEP 0.09F
 
-/* The rifle's part. It is separate from the host's body target. */
-enum { CARBINE = 13 };
-
 static struct neu_armor armor;
 /* The shared armor, or NULL before neu_fighters_prepare_armor(). */
 static _Atomic(const struct neu_armor *) plates;
@@ -49,16 +46,12 @@ static void extract(struct neu_armor *out, const struct neu_mesh *mesh)
 	const size_t nr = mesh->indices.len / (3 * sizeof(u32));
 	struct neu_triangle *triangles =
 		neu_alloc_array(nr, sizeof(*triangles));
-	u32 count = 0;
 	size_t t;
 
 	BUG_ON(nr > UINT32_MAX);
-	for (t = 0; t < nr; t++) {
-		read_triangle(&triangles[count], mesh, t);
-		if (triangles[count].part != CARBINE)
-			count++;
-	}
-	neu_armor_init(out, triangles, count);
+	for (t = 0; t < nr; t++)
+		read_triangle(&triangles[t], mesh, t);
+	neu_armor_init(out, triangles, (u32)nr);
 }
 
 int neu_fighters_prepare_armor(struct neu_err *err)
@@ -399,7 +392,8 @@ static u16 free_parts(const struct neu_collapse *fall)
 
 	if (!fall->solid)
 		return detached;
-	return fall->age < NEU_TICK_HZ ? detached | BIT(CARBINE) : UINT16_MAX;
+	return fall->age < NEU_TICK_HZ ? detached | BIT(NEU_RAGDOLL_RIFLE) :
+					 UINT16_MAX;
 }
 
 /* The pose of a fallen fighter: its bones, and its hits in the gait slots. */
@@ -422,6 +416,7 @@ static void init_fallen(struct neu_actor *actor,
 	memcpy(&pose[57], fall->impact_normal, sizeof(fall->impact_normal));
 	neu_collapse_palette(&actor->bones, fall);
 	memcpy(actor->scars, fall->scars, sizeof(fall->scars));
+	memcpy(actor->dents, fall->dents, sizeof(fall->dents));
 	neu_collapse_render_bounds(actor->bounds[0], actor->bounds[1], fall);
 }
 
