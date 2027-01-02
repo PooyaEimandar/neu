@@ -57,7 +57,9 @@ Local builds follow Git when you pull and rebuild. Source archives use configura
 2. Open [Actions → CD](https://github.com/PooyaEimandar/neu/actions/workflows/cd.yml), click **Run workflow**, select **main** and click **Run workflow** again.
 3. CD checks that nightly matches the selected commit, creates its version tag and copies the tested game to [stable](https://pooya.ai/neu/). After both public URLs pass verification, CD publishes a [GitHub Release](https://github.com/PooyaEimandar/neu/releases) with generated notes for that tag.
 
-CD queues deployments and saves the combined site on `neu-pages` after checking both the loading pages and the version manifests. Each nightly keeps the previous stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
+CD queues deployments. As soon as Pages accepts a site, CD saves it on `neu-pages`, then checks the public loading pages and version manifests. If only that check fails, the new build is already live and the next nightly keeps it. Each nightly keeps the current stable build. Before the first release the root links to nightly. If a deployment fails, rerun it from Actions. A retry can reuse a tag only for the same commit. Pushing a tag by hand does not start CD.
+
+`neu-pages` holds one commit with the current site. CD replaces it on every deployment so that clones do not download earlier builds. To return to an older release, build it from its tag.
 
 **Repository setup.** Select **Settings → Pages → GitHub Actions** and allow `main` in the `github-pages` environment. Allow the deployment workflow to write the generated `neu-pages` branch and create `v*` tags. Restrict other writes to trusted maintainers.
 
