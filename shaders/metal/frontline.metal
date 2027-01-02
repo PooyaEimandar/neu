@@ -90,7 +90,7 @@ template<bool hybrid,YardLamps lamps=Lit>
 inline BayLight yardLight(Ray r,Hit h,constant float4 *p,texture2d<float> map,
                           texture3d<half> probes,texture2d<float> finish,
                           texture2d_array<float> colors,texture2d_array<float> detail,
-                          float travel,thread float4 &tex,bool atlas=false,float floorTexel=0.f){
+                          float travel,thread float4 &tex,bool atlas=false,float floorTexel=0.f,bool finishCase=true){
     float3 x=r.o+h.t*r.d;
     float a=abs(x.x),z=abs(x.z),y=x.y;
     float dist=travel+h.t;
@@ -270,11 +270,6 @@ inline BayLight yardLight(Ray r,Hit h,constant float4 *p,texture2d<float> map,
     }else if(kit){
         BoxFace face=boxFace(h,x);
         s=boxSurface(face,h,x,band,aa);
-        if(yardCargo[face.id]!=0){
-            int i=face.id<4?face.id-2:face.id-34;
-            uint wear=as_type<uint>(p[251+i/4][i%4]);
-            s.tint*=caseFinish(x,yardBoxes[face.id],wear,aa);
-        }
         box=boxSpot(face,h,x,layer);
     }else{
         int id=h.id-32;
@@ -505,10 +500,13 @@ inline BayLight yardLight(Ray r,Hit h,constant float4 *p,texture2d<float> map,
     }
     if(!kit)s.tint*=max(.19f,1.f+(tex.b-.5f)*grain);
     applyYardTile(s,h,uv,layer,shift,foot,kit,box,colors,detail,tex);
+    // Apply damage after the scan, including its unpainted labels and fittings.
+    if(finishCase && shaped && yardCargo[h.id-32]!=0)
+        s.tint*=caseFinish(x,h.id-32,p,aa);
     if(layer==Machines && h.id==42){
         int fan=x.z>0?1:0;
         float2 slope=r.d.zy/max(.04f,abs(r.d.x));
-        turbineRotor(s,turbinePoint(x.z,y),slope,aa,p[98+fan],p[100+fan]);
+        turbineRotor(s,turbinePoint(x.z,y),slope,aa,p[98+fan],p[100+fan],as_type<uint>(p[254][2+fan]),fan==0?p[255].xy:p[255].zw);
     }
     // Paint fills the pores: it has a soft shine where concrete has none.
     if(s.mat==4)s.rough=mix(s.rough,.30f+.24f*s.rough,gloss);
@@ -608,7 +606,7 @@ template<bool neural>
 inline half4 yardPixel(uint i,constant half4 *weights,constant float4 *p,texture2d<float> map,texture3d<half> probes,
                        texture2d_array<float> colors,texture2d_array<float> detail,texture2d<float> finish,
                        texture2d<half> shadow) {
-    Ray r=bayRay(i,p);
+    Ray r=bayRay(i,p,rasterOffset(i,p));
     // Share the full material code between the primary and the reflected
     // ray. A second pass is only needed for the polished ground floor.
     float3 color=0;
@@ -644,11 +642,13 @@ kernel void frontline(device half4 *hdr,constant half4 *weights,constant float4 
                      texture2d<float> map [[texture(0)]],texture3d<half> probes [[texture(1)]],
                      texture2d_array<float> colors [[texture(5)]],texture2d_array<float> detail [[texture(6)]],
                      texture2d<float> finish [[texture(4)]],texture2d<half> shadow [[texture(2)]],uint i [[thread_position_in_grid]]) {
+    if(outsideRaster(i,p))return;
     hdr[i]=yardPixel<true>(i,weights,p,map,probes,colors,detail,finish,shadow);
 }
 kernel void frontlinePlain(device half4 *hdr,constant half4 *weights,constant float4 *p,
                      texture2d<float> map [[texture(0)]],texture3d<half> probes [[texture(1)]],
                      texture2d_array<float> colors [[texture(5)]],texture2d_array<float> detail [[texture(6)]],
                      texture2d<float> finish [[texture(4)]],texture2d<half> shadow [[texture(2)]],uint i [[thread_position_in_grid]]) {
+    if(outsideRaster(i,p))return;
     hdr[i]=yardPixel<false>(i,weights,p,map,probes,colors,detail,finish,shadow);
 }

@@ -45,7 +45,10 @@ enum {
 	NEU_ARG_STRESS =
 		NEU_ARG_TORN + roundup_to(DIV_ROUND_UP(NEU_LENS_BYTES, 32), 4),
 	NEU_ARG_CASE_WEAR = NEU_ARG_STRESS + NEU_MONITORS / 2,
-	NEU_WORLD_ARGS = NEU_ARG_CASE_WEAR + roundup_to(NEU_CASES, 4)
+	NEU_ARG_PEELED = NEU_ARG_CASE_WEAR + roundup_to(NEU_CASES, 4),
+	NEU_ARG_BLADES = NEU_ARG_PEELED + NEU_CASES,
+	NEU_ARG_WOBBLE = NEU_ARG_BLADES + NEU_TURBINES,
+	NEU_WORLD_ARGS = NEU_ARG_WOBBLE + NEU_TURBINES * 2
 };
 
 static_assert(NEU_ARG_ROTORS == 98 * 4 && NEU_ROTOR_HITS == 2 &&
@@ -58,7 +61,11 @@ static_assert(NEU_ARG_GLASS == 38 * 4 && NEU_ARG_BLACKOUT == 102 * 4 &&
 		      NEU_ARG_LAMPS == 116 * 4 && NEU_ARG_LENSES == 159 * 4 &&
 		      NEU_ARG_BANKS == 202 * 4 && NEU_ARG_HEADS == 204 * 4 &&
 		      NEU_ARG_PITS == 215 * 4 && NEU_ARG_TORN == 239 * 4 &&
-		      NEU_ARG_STRESS == 245 * 4 && NEU_ARG_CASE_WEAR == 251 * 4,
+		      NEU_ARG_STRESS == 245 * 4 &&
+		      NEU_ARG_CASE_WEAR == 251 * 4 &&
+		      NEU_ARG_PEELED == 253 * 4 &&
+		      NEU_ARG_BLADES == 254 * 4 + 2 &&
+		      NEU_ARG_WOBBLE == 255 * 4,
 	      "the shaders repeat these offsets");
 static_assert(NEU_MARKS < 64,
 	      "a pit names the next one of its block in 6 bits");

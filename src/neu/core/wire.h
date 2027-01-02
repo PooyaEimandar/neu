@@ -80,6 +80,8 @@ struct neu_impact {
 	u8 face;
 	u8 solid;
 	u8 strikes;
+	/* On gates, whether this leaf is up. On cases, whether the centre
+	 * gate is up at launch, so debris replays against the same layout. */
 	bool raised;
 	bool shattered;
 	bool glass;

@@ -415,7 +415,7 @@ struct neu_client {
 	 */
 	struct neu_ring due_ring;
 	struct neu_event *due;
-	/* The scenery as shown. */
+	/* Scenery through the last replicated shot. The frame can be ahead. */
 	struct neu_damage damage;
 	/* What it shows. */
 	struct neu_frame frame;

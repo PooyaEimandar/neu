@@ -89,7 +89,9 @@ struct loop {
 	char dir[NEU_PATH];
 	struct player_app app;
 	struct neu_renderer renderer;
-	/* The governor is on. */
+	/* Live world raster, or the optional whole-tier governor. */
+	struct player_raster raster;
+	double last_gpu_ms;
 	bool has_tiers;
 	struct player_tier_switch tiers;
 	struct player_display display;
@@ -485,6 +487,11 @@ static int loop_open(struct loop *loop, struct neu_err *err)
 	if (ret)
 		return ret;
 	player_session_choose(s, requested);
+	if (s->has_team && !options->smoke) {
+		ret = neu_renderer_warm_fall(&loop->renderer, err);
+		if (ret)
+			return ret;
+	}
 	ret = connect_match(loop, err);
 	if (ret)
 		return ret;
@@ -1549,6 +1556,11 @@ static int draw_tick(struct loop *loop, double t, struct neu_err *err)
 	ret = swap_tier(loop, err);
 	if (ret)
 		return ret;
+	if (!loop->has_tiers)
+		neu_renderer_raster(&loop->renderer,
+				    player_raster_frame(&loop->raster, s, t,
+							loop->last_gpu_ms,
+							loop->last_gpu_ms > 0));
 	neu_renderer_inspect(&loop->renderer, layer);
 	ret = render(&ms, &p);
 	if (ret)
@@ -1557,6 +1569,7 @@ static int draw_tick(struct loop *loop, double t, struct neu_err *err)
 	caption(loop, layer, has_preview ? &preview : NULL, t);
 	loop->metrics.has_decode = true;
 	loop->metrics.decode_ms = ms;
+	loop->last_gpu_ms = ms;
 	/* The inspector splits the frame up and draws previews. */
 	if (loop->has_tiers && s->playing && layer == 0)
 		player_tier_switch_record(&loop->tiers, (float)ms, s->mode);
@@ -1836,6 +1849,7 @@ static int loop_load(struct loop *loop, bool smoke, struct neu_err *err)
 		return ret;
 	start_session(loop);
 	player_recording_init(&loop->recording, options);
+	player_raster_init(&loop->raster, &scaling);
 	if (scaling.governor) {
 		ret = player_tier_switch_init(&loop->tiers, &scaling, loop->dir,
 					      options->temporal,

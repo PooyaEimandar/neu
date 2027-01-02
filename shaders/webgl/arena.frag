@@ -4,7 +4,8 @@ precision highp int;
 precision highp sampler2DArray;
 uniform sampler2DArray colors, details;
 uniform highp sampler2D response;
-uniform vec4 p[15], rotors[4];
+uniform highp ivec2 raster;
+uniform vec4 p[15], rotors[5];
 uniform vec2 feet[6];
 uniform bool neural,linearTarget;
 uniform int projection;
@@ -18,7 +19,7 @@ flat in highp uint broken, firstLens;
 flat in highp uvec3 panel;
 uniform highp uvec4 banks;
 uniform highp ivec4 lenses[43], wrecks[60];
-uniform highp uvec4 torn[6], stress[6], caseWear[2];
+uniform highp uvec4 torn[6], stress[6], caseWear[4];
 uniform highp uvec2 screens[28], blackouts[28];
 uniform ivec2 readout; // current tick, number of damaged LCDs
 out vec4 color;
@@ -224,6 +225,8 @@ float saturate1(float x) { return clamp(x,0.0,1.0); }
 vec3 turbine(vec2 q,vec2 slope,float aa,int index,vec3 casing,
              inout vec3 n,inout float rough,inout vec2 finish) {
     vec4 rotor=rotors[index],holes=rotors[index+2];
+    uint strainBits=caseWear[3][2+index];
+    vec2 wobble=index==0?rotors[4].xy:rotors[4].zw;
     float radius=length(q);
     bool struck=rotor.z>=0.;
     bool stalled=rotor.w!=-1.;
@@ -238,13 +241,14 @@ vec3 turbine(vec2 q,vec2 slope,float aa,int index,vec3 casing,
     vec2 guardPoint=q;
     vec2 v=q+.070*slope;
     if(struck){
+        v+=wobble;
         vec2 delta=q-holes.xy;
         if(rotor.w>=0. && distance(q,holes.zw)<length(delta))delta=q-holes.zw;
         tear=length(delta)-(stalled?.225:.137);
         if(stalled){
             tear=min(tear,radius-.324);
             // Bearing drops out of true as the impeller winds down.
-            v+=vec2(.03,.065)+.17*rotor.y*vec2(cos(rotor.x),sin(rotor.x));
+            v+=vec2(.03,.065);
         }
         float buckle=1.-smoothstep(-.02,.19,tear);
         vec2 kink=sin(q.yx*vec2(39.,58.)+q*24.);
@@ -256,7 +260,7 @@ vec3 turbine(vec2 q,vec2 slope,float aa,int index,vec3 casing,
     float span=saturate1((r-.15)/.526);
     // Integrate half a frame of travel. A stopped blade has no motion blur.
     float speed=rotor.y;
-    float angle=atan(radial.y,radial.x)-.55*pow(span,1.4);
+    float angle=atan(radial.y,radial.x)-.55*(span*sqrt(span)*.6+span*sqrt(sqrt(span))*.4);
     float pitch=angle*(9.0/(2.0*3.14159265))-rotor.x+.5;
     float blade=fract(pitch)-.5;
     float chord=.375-.0875*span;
@@ -270,14 +274,13 @@ vec3 turbine(vec2 q,vec2 slope,float aa,int index,vec3 casing,
     if(struck){
         float slot=floor(pitch);
         slot-=9.0*floor(slot/9.0);
-        // The first hit shears a vane. On seizure, its neighbors fold
-        // into the duct, leaving an uneven row of bright broken roots.
-        float offset=slot-rotor.z;
-        offset-=9.*floor(offset/9.);
-        bool snapped=slot==rotor.z || slot==rotor.w ||
-                     (stalled && (offset==1. || offset==4. || offset==6.));
-        if(snapped || stalled){
-            float reach=snapped?.235:.548;
+        // Three bits per blade. The same strain travels with the
+        // impeller during run-down and remains after it stops.
+        float strain=float((strainBits>>(3u*uint(slot)))&7u)/7.;
+        bend+=radial*(strain*span*(.35+.65*t));
+        bool snapped=slot==rotor.z || slot==rotor.w || strain>.52 || (stalled && strain>.27);
+        if(snapped || stalled || strain>0.){
+            float reach=snapped?.32-.14*strain:(stalled?.56:.71)-.21*strain;
             float fracture=reach+.072*sin(5.*slot)+.13*blade+
                            .026*sin(33.*blade)+.014*sin(62.*blade);
             cover*=1.-smoothstep(fracture-aa,fracture+aa,r);
@@ -361,9 +364,27 @@ float panelStress(vec2 q,uint state) {
 
 // Dents pull the pressed seams apart near the most heavily loaded corners.
 // All six cargo cases are 1.12 m high.
-float caseFinish(vec3 pos,vec4 box,uint wear,float aa) {
+float caseFinish(vec3 pos,vec4 box,uint wear,uint peeled,float aa) {
     if(wear==0u)return 1.0;
     vec2 mid=(box.xy+box.zw)*.5;
+    // Expose the ribbed liner beneath a detached skin. Numbering matches
+    // the lid and wall plates in debrisVertex.
+    if(peeled!=0u){
+        vec2 uv=clamp((pos.xz-box.xy)/(box.zw-box.xy),vec2(0.),vec2(.99999));
+        bool lid=pos.y>1.119;
+        bool side=min(uv.x,1.-uv.x)<min(uv.y,1.-uv.y);
+        float along=side?uv.y*3.:uv.x*5.;
+        uint panel=lid?uint(uv.x*4.)+4u*uint(uv.y*2.):
+            8u+((side?uv.x:uv.y)>.5?8u:0u)+(side?5u:0u)+uint(along);
+        if((peeled&(1u<<panel))!=0u){
+            vec2 local=lid?fract(uv*vec2(4.,2.)):vec2(fract(along),pos.y/1.12);
+            vec2 edgeDist=min(local,1.-local);
+            float border=min(edgeDist.x,edgeDist.y);
+            float rib=abs(fract(local.y*9.)-.5);
+            float cavity=.12+.17*smoothstep(.30,.38,rib);
+            return mix(1.3,cavity,smoothstep(.012,.038+aa,border));
+        }
+    }
     uint node=(pos.x>mid.x?1u:0u)+(pos.z>mid.y?2u:0u)+(pos.y>.56?4u:0u);
     float load=float((wear>>(4u*node))&15u)/15.0;
     vec2 rim=min(pos.xz-box.xy,box.zw-pos.xz);
@@ -647,7 +668,7 @@ void main() {
     float seamTint=1.;
     if(cargo){
         int i=block<4?block-2:block-34;
-        seamTint=caseFinish(point,bounds,caseWear[i/4][i%4],clamp(dist*.0007,.0003,.024));
+        seamTint=caseFinish(point,bounds,caseWear[i/4][i%4],caseWear[2+i/4][i%4],clamp(dist*.0007,.0003,.024));
     }
     bool gate=block==42;
     vec2 axis=side ? bounds.yw : bounds.xz;

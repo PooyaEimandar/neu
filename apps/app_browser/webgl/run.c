@@ -30,13 +30,14 @@ struct match {
 	struct player_options options;
 	struct player_metrics metrics;
 	struct gpu_clock gpu;
+	struct player_raster raster;
 	struct neu_policy *bots;
 	u64 ticks;
 	double first_frame, last_frame;
 	bool shown;
 };
 
-static bool begin_timing(struct match *m)
+static bool begin_timing(struct match *m, double *sample)
 {
 	struct gpu_clock *g = &m->gpu;
 	const size_t capacity = ARRAY_SIZE(g->queries);
@@ -64,6 +65,7 @@ static bool begin_timing(struct match *m)
 		glGetQueryObjectuiv(q, GL_QUERY_RESULT, &ns);
 		m->metrics.decode_ms = (double)ns * 1e-6;
 		m->metrics.has_decode = ns > 0;
+		*sample = m->metrics.decode_ms;
 		g->first = (g->first + 1) % capacity;
 		g->count--;
 	}
@@ -175,8 +177,10 @@ static void refresh(void *ctx, double now)
 	 * compilation comes before the first submission, so report its cost
 	 * separately from the intervals between playable frames. */
 	const double start = m->shown ? 0.0 : emscripten_get_now();
-	const bool timing = begin_timing(m);
-	gl_arena_draw(s);
+	double sample = 0;
+	const bool timing = begin_timing(m, &sample);
+	gl_arena_draw(s, player_raster_frame(&m->raster, s, now, sample,
+					     m->gpu.enabled));
 	if (timing)
 		glEndQuery(GL_TIME_ELAPSED_EXT);
 	m->last_frame = emscripten_get_now() * 0.001;
@@ -219,6 +223,7 @@ int player_arena_run(bool smoke, struct neu_err *err)
 	ret = player_app_open(&m.app, "WebGL2", m.options.smoke, err);
 	if (ret)
 		return ret;
+	player_raster_init(&m.raster, &scaling);
 	ret = gl_arena_open(neu_scale_world(scaling.tier), &radiance, err);
 	if (ret)
 		return ret;

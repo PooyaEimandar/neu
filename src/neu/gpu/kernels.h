@@ -29,6 +29,7 @@
 	X(volumeWalls)          \
 	X(volumeReadouts)       \
 	X(frontEncode)          \
+	X(expandWorld)          \
 	X(mapDecode)            \
 	X(temporalResolve)      \
 	X(volumeTemporal)       \

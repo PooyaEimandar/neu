@@ -302,7 +302,8 @@ kernel void frontEncode(device MapCode *latent,device half *depth,constant half4
     // Only the offline supersampling teacher offsets the ray. Live rays stay
     // centered and share the same projection as depth tests and native rigs.
     uchar surface;
-    MapFeatures f=frontFeatures(i,p,lenses,map,probes,shadow,fixtures,finish,colors,detail,z,surface,float3(0),p[15].xy);
+    if(outsideRaster(i,p))return;
+    MapFeatures f=frontFeatures(i,p,lenses,map,probes,shadow,fixtures,finish,colors,detail,z,surface,float3(0),p[15].xy+rasterOffset(i,p));
     // Never store a removable case in the spatial field's view cache.
     // A breach can then invalidate just this surface rather than every view.
     int block=int(surface)/3-32;

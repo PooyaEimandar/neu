@@ -31,7 +31,7 @@ JOBS = (
     Job("scene memory", "memory", ("memory-01/frontline.neur",), True),
     Job("robot movement", "gait", ("gait-01/gait.neuw",), True),
     Job("fallen robot physics", "ragdoll", ("ragdoll-01/ragdoll.neuj",), True),
-    Job("case, lamp and LCD debris", "fracture", ("fracture-02/fracture_v2.neuf",), True),
+    Job("case, lamp, LCD and turbine debris", "fracture", ("fracture-03/fracture_v3.neuf",), True),
     Job("robot shadows", "caster", ("caster-01/caster.neuc",), True),
     Job("weapon and robot lighting", "gear", ("gear-light-01/gear_response.neug", "gear-light-01/gear_light.neuh"), True),
     Job("bots", "bots", ("bots-01/policy.neub",)),
@@ -170,7 +170,7 @@ class Training:
         self.script("train_ragdoll", self.arena / "ragdoll-01", "--bench", neu.tool("release", "neu_bench"))
 
     def fracture(self):
-        self.script("train_fracture", self.arena / "fracture-02")
+        self.script("train_fracture", self.arena / "fracture-03")
 
     def caster(self):
         self.capture("caster_records", NEU_CASTER_OUT="caster-train-01", NEU_CASTER_SCENES="8000")

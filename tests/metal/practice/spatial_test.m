@@ -145,8 +145,8 @@ static u8 *__ownership_returns(malloc) copy_light(const struct neu_renderer *r)
 }
 
 /* Read the live probes beside the two central cases, for both gates. */
-static void case_samples(u8 samples[4][4], struct neu_renderer *r, u32 buffer,
-			 u32 broken)
+static void case_samples(u8 samples[6][4], struct neu_renderer *r, u32 buffer,
+			 u32 broken, u32 peeled)
 {
 	struct neu_spatial *field = &r->weapon.spatial;
 	s32 args[NEU_WORLD_ARGS] = {};
@@ -158,6 +158,7 @@ static void case_samples(u8 samples[4][4], struct neu_renderer *r, u32 buffer,
 	neu_practice_room_params(room);
 	neu_practice_yard_params(room);
 	room[30] = (float)broken;
+	args[NEU_ARG_PEELED] = (s32)peeled;
 	memcpy(args, room, sizeof(room));
 	CHECK_OK(neu_gpu_command(&cmd, &r->gpu, &err), &err);
 	neu_spatial_relight(field, &r->gpu, cmd, args);
@@ -166,11 +167,14 @@ static void case_samples(u8 samples[4][4], struct neu_renderer *r, u32 buffer,
 	CHECK_OK(neu_gpu_wait(NULL, cmd, &err), &err);
 	CHECK_OK(neu_gpu_command(&cmd, &r->gpu, &err), &err);
 	blit = [cmd blitCommandEncoder];
-	for (u32 i = 0; i < 4; i++) {
-		const u32 x = (i & 1) ? 80 : 63;
-		const u32 z = ((i & 1) ? 94 : 73) + (i / 2) * NEU_FIELD_Z;
+	for (u32 i = 0; i < 6; i++) {
+		/* Last two read the recovered fraction in the doorway. */
+		const u32 x = i >= 4 ? 72 : (i & 1) ? 80 : 63;
+		const u32 z =
+			i >= 4 ? 85 + (i - 4) * NEU_FIELD_Z :
+				 ((i & 1) ? 94 : 73) + (i / 2) * NEU_FIELD_Z;
 
-		[blit copyFromTexture:field->live
+		[blit copyFromTexture:(i >= 4 ? field->lost : field->live)
 				     sourceSlice:0
 				     sourceLevel:0
 				    sourceOrigin:MTLOriginMake(x, 1, z)
@@ -184,7 +188,7 @@ static void case_samples(u8 samples[4][4], struct neu_renderer *r, u32 buffer,
 	neu_cmd_commit(cmd);
 	CHECK_OK(neu_gpu_wait(NULL, cmd, &err), &err);
 	const u8 *bytes = neu_gpu_data(&r->gpu, buffer);
-	for (u32 i = 0; i < 4; i++)
+	for (u32 i = 0; i < 6; i++)
 		memcpy(samples[i], bytes + i * 256, 4);
 }
 
@@ -199,7 +203,7 @@ NEU_TEST(spatial_cases_relight_with_all_lamps_on)
 	struct neu_renderer r __cleanup(neu_renderer_destroy) = {};
 	char *source __free(free) =
 		neu_practice_shader_source(neu_trained, neu_output);
-	u8 intact[4][4], one[4][4], both[4][4], reset[4][4];
+	u8 intact[6][4], partial[6][4], one[6][4], both[6][4], reset[6][4];
 	struct neu_err err;
 	u32 buffer;
 
@@ -207,16 +211,34 @@ NEU_TEST(spatial_cases_relight_with_all_lamps_on)
 				 kernels, ARRAY_SIZE(kernels), &err),
 		 &err);
 	CHECK_OK(neu_viewmodel_prepare_spatial(&r.weapon, &r.gpu, &err), &err);
-	CHECK_OK(neu_gpu_alloc(&buffer, &r.gpu, 4 * 256, &err), &err);
-	case_samples(intact, &r, buffer, 0);
-	case_samples(one, &r, buffer, 1);
-	case_samples(both, &r, buffer, 3);
-	case_samples(reset, &r, buffer, 0);
+	CHECK_OK(neu_gpu_alloc(&buffer, &r.gpu, 6 * 256, &err), &err);
+	case_samples(intact, &r, buffer, 0, 0);
+	case_samples(partial, &r, buffer, 0, BIT(18) | BIT(19));
+	CHECK_MEMEQ(partial, intact, 4 * sizeof(intact[0]));
+	case_samples(partial, &r, buffer, 0, BIT(10) | BIT(11));
+	case_samples(one, &r, buffer, 1, 0);
+	case_samples(both, &r, buffer, 3, 0);
+	case_samples(reset, &r, buffer, 0, 0);
 	for (u32 i = 0; i < 4; i++) {
 		CHECK_GT(both[i][0] + both[i][1] + both[i][2],
 			 intact[i][0] + intact[i][1] + intact[i][2]);
 		CHECK_MEMEQ(one[i], (i & 1) ? intact[i] : both[i], 4);
+		if (i & 1) {
+			CHECK_MEMEQ(partial[i], intact[i], 4);
+		} else {
+			const int sum =
+				partial[i][0] + partial[i][1] + partial[i][2];
+			CHECK_GT(sum,
+				 intact[i][0] + intact[i][1] + intact[i][2]);
+			CHECK_LT(sum, both[i][0] + both[i][1] + both[i][2]);
+		}
 	}
+	/* The closed gate hides the south case. With the gate raised,
+	 * both removals contribute to this one probe. */
+	CHECK_EQ(one[4][2], 0);
+	CHECK_GT(one[5][2], 0);
+	CHECK_GT(both[5][2], one[5][2]);
+	CHECK_GT(both[5][2], both[4][2]);
 	CHECK_MEMEQ(reset, intact, sizeof(reset));
 }
 

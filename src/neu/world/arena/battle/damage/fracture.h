@@ -4,17 +4,18 @@
 
 #include "neu/base/kernel.h"
 
-enum { NEU_FRACTURE_NODES = 8 };
+enum { NEU_FRACTURE_NODES = 8, NEU_BLADES = 9 };
 
 enum neu_structure {
 	NEU_FRAME_CASE,
 	NEU_FRAME_LAMP,
 	NEU_FRAME_LCD,
+	NEU_FRAME_ROTOR,
 };
 
-/* Wear before the hit uses four bits per node, low nibble first. */
-void neu_fracture_predict(float response[NEU_FRACTURE_NODES],
-			  const float impulse[NEU_FRACTURE_NODES],
-			  enum neu_structure shape, u32 wear);
+/* Nine nodes for a rotor, eight otherwise. Four bits of prior wear per
+ * node, low nibble first. */
+void neu_fracture_predict(float *response, const float *impulse,
+			  enum neu_structure shape, u64 wear);
 
 #endif

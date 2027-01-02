@@ -90,6 +90,7 @@ void main() {
     vec3 path=origin-source.xyz;
     vec3 incoming=path/max(length(path),.0001);
     vec3 v=impactVelocity(incoming,normal,radial,a,b);
+    if(cavity.z>0.)v*=clamp(impactSpeed(abs(dot(incoming,normal)),steel?1.:glass?.48:.12,b),.36,1.36);
     if(chip || dust)v*=(steel || glass) ? .79 : .60;
     if(breach)v.y+=2.23;
     vec3 center=origin+(electric?.047:0.)*normal;

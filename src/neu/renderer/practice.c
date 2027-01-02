@@ -791,6 +791,7 @@ u64 neu_practice_wreck_key(const struct neu_damage *damage)
 			   damage->wrecks[i].hits;
 	SIP_ARRAY(&h, state);
 	SIP_ARRAY(&h, damage->case_wear);
+	SIP_ARRAY(&h, damage->peeled);
 	return sip_finish(&h);
 }
 
@@ -857,43 +858,53 @@ static void put_pits(s32 args[NEU_WORLD_ARGS], const struct neu_damage *damage)
  * from the hit tick, even across clock wrap or a delayed snapshot. Both
  * faces use the same world-space phase and broken blade numbers.
  */
-static void put_rotor(s32 *state, const struct neu_rotor *rotor, u32 index,
+static void put_rotor(s32 *args, const struct neu_rotor *rotor, u32 index,
 		      u64 tick)
 {
-	const float speed = index ? 0.15F : 0.18F;
-	const float initial = index ? 0.0F : -0.31F;
-	float time = (float)(tick % 300);
+	s32 *state = args + NEU_ARG_ROTORS + 4 * index;
+	const float speed = index ? .15F : .18F;
+	float phase = neu_rotor_phase(index, tick);
 	float velocity = speed;
+	float dx = 0, dy = 0;
+	u32 stress = 0;
 	u32 i;
 
 	if (rotor->stalled) {
 		const u32 last = rotor->tick[rotor->hits - 1];
 		const float age =
-			tick > last ? (float)min_t(u64, tick - last, 72) : 0.0F;
+			tick > last ? (float)min_t(u64, tick - last, 72) : 0.F;
 
-		time = (float)(last % 300) + age * (1.0F - age / 144.0F);
-		velocity *= 1.0F - age / 72.0F;
+		phase = neu_rotor_phase(index, last) +
+			speed * age * (1.F - age / 144.F);
+		velocity *= 1.F - age / 72.F;
 	}
-	state[0] = bits(initial + time * speed);
+	state[0] = bits(phase);
 	state[1] = bits(velocity);
 	/* -1 is an empty strike slot, -2 a hub failure on the first hit. */
-	state[2] = bits(-1.0F);
-	state[3] = bits(rotor->stalled ? -2.0F : -1.0F);
+	state[2] = bits(-1.F);
+	state[3] = bits(rotor->stalled ? -2.F : -1.F);
+	if (!rotor->hits)
+		return;
 	for (i = 0; i < rotor->hits; i++) {
-		const float z = (float)rotor->z[i] / 912.0F;
-		const float y = (float)rotor->y[i] / 912.0F;
-		const float span =
-			clamp((hypotf(z, y) - 0.15F) / 0.526F, 0.0F, 1.0F);
-		const float angle = atan2f(y, z) - 0.55F * powf(span, 1.4F);
-		const float phase =
-			initial + (float)(rotor->tick[i] % 300) * speed;
-		const s32 blade =
-			(s32)roundf(angle * (9.0F / NEU_TAU_F) - phase);
-
-		state[2 + i] = bits((float)rem_euclid_s32(blade, 9));
-		state[8 + i * 2] = bits(z);
-		state[9 + i * 2] = bits(y);
+		state[2 + i] = bits((float)rotor->blade[i]);
+		state[8 + i * 2] = bits((float)rotor->z[i] / 912.F);
+		state[9 + i * 2] = bits((float)rotor->y[i] / 912.F);
 	}
+	/* First moment of the weakened roots. Opposite loads cancel and
+	 * the eccentricity dies away with the bearing's angular speed. */
+	for (i = 0; i < NEU_BLADES; i++) {
+		const u32 wear = (u32)(rotor->wear >> (4 * i)) & 15U;
+		stress |= (wear / 2) << (3 * i);
+		if (wear && velocity > 0.F) {
+			const float angle =
+				(phase + (float)i) * (NEU_TAU_F / 9.F);
+			dx += (float)wear * cosf(angle);
+			dy += (float)wear * sinf(angle);
+		}
+	}
+	args[NEU_ARG_BLADES + index] = (s32)stress;
+	args[NEU_ARG_WOBBLE + index * 2] = bits(.018F * velocity * dx);
+	args[NEU_ARG_WOBBLE + index * 2 + 1] = bits(.018F * velocity * dy);
 }
 
 void neu_practice_world_args(s32 out[NEU_WORLD_ARGS],
@@ -909,12 +920,17 @@ void neu_practice_world_args(s32 out[NEU_WORLD_ARGS],
 	memcpy(out + 96, damage->screens, sizeof(damage->screens));
 	put_wrecks(out, damage);
 	for (i = 0; i < NEU_TURBINES; i++)
-		put_rotor(out + NEU_ARG_ROTORS + 4 * i, &damage->rotors[i], i,
-			  tick);
+		put_rotor(out, &damage->rotors[i], i, tick);
 	memcpy(out + NEU_ARG_BLACKOUT, damage->blackouts,
 	       sizeof(damage->blackouts));
 	memcpy(out + NEU_ARG_LAMPS, damage->lamps,
 	       NEU_WALL_WORDS * sizeof(*out));
+	/* The two spare words after the six wear values are outside the
+	 * panel masks. Skip the extra light texture read in an intact room. */
+	for (i = 0; i < NEU_CASES; i++)
+		if (damage->peeled[i])
+			out[NEU_ARG_CASE_WEAR + NEU_CASES] = bits(1.F);
+	memcpy(out + NEU_ARG_PEELED, damage->peeled, sizeof(damage->peeled));
 	memcpy(out + NEU_ARG_CASE_WEAR, damage->case_wear,
 	       sizeof(damage->case_wear));
 	memcpy(out + NEU_ARG_LENSES, damage->lenses, sizeof(damage->lenses));
@@ -1136,6 +1152,10 @@ static int create_map(struct neu_practice_map *map, struct neu_gpu *gpu,
 	ret = neu_gpu_alloc(&map->tags, gpu, pixels * NEU_TAG_BYTES, err);
 	if (ret)
 		return ret;
+	ret = neu_gpu_alloc(&map->raster_tags, gpu, pixels * NEU_TAG_BYTES,
+			    err);
+	if (ret)
+		return ret;
 	ret = neu_gpu_alloc(&map->lenses, gpu, LENS_MAP_BYTES, err);
 	if (ret)
 		return ret;
@@ -1315,6 +1335,19 @@ bool neu_renderer_recalled_view(const struct neu_renderer *renderer)
 	       renderer->memory.state.access.kind == NEU_ACCESS_RECALL;
 }
 
+void neu_renderer_raster(struct neu_renderer *r, struct neu_extent size)
+{
+	BUG_ON(!size.width || size.width > r->world.width || size.width % 16 ||
+	       size.height % 8 || size.width * 9 != size.height * 16);
+	const u16 width =
+		size.width == r->world.width || !r->has_map ? 0 : size.width;
+	if (r->raster_width == width)
+		return;
+	r->raster_width = width;
+	clear_history(r);
+	clear_memory(r);
+}
+
 void neu_renderer_reset_scene(struct neu_renderer *renderer)
 {
 	neu_renderer_reset_motion(renderer);
@@ -1424,6 +1457,7 @@ static int encode_map(struct neu_renderer *r, struct neu_passes *passes,
 {
 	const size_t groups = neu_renderer_world_groups(r);
 	const struct neu_practice_map *map = &r->map;
+	const u32 tags = r->raster_width ? map->raster_tags : map->tags;
 	int ret;
 
 	if (r->use_volume) {
@@ -1434,7 +1468,7 @@ static int encode_map(struct neu_renderer *r, struct neu_passes *passes,
 		const struct neu_viewmodel_outputs outputs = {
 			.light = light,
 			.depth = map->depth,
-			.tags = map->tags,
+			.tags = tags,
 			.point_weights = map->point_weights,
 			.lenses = map->lenses,
 			.mirror = map->latent,
@@ -1452,15 +1486,15 @@ static int encode_map(struct neu_renderer *r, struct neu_passes *passes,
 		return 0;
 	}
 	neu_gpu_run(&r->gpu, *enc, NEU_KERNEL_frontEncode,
-		    NEU_BUFFERS(map->latent, map->depth, map->weights,
-				map->tags, map->lenses),
+		    NEU_BUFFERS(map->latent, map->depth, map->weights, tags,
+				map->lenses),
 		    args, NEU_WORLD_ARGS, 128, groups, 1);
 	ret = neu_passes_split(passes, enc, err);
 	if (ret)
 		return ret;
 	neu_gpu_run(&r->gpu, *enc, NEU_KERNEL_mapDecode,
 		    NEU_BUFFERS(light, map->latent, map->depth, map->weights),
-		    NULL, 0, 128, groups, 1);
+		    args, NEU_WORLD_ARGS, 128, groups, 1);
 	return 0;
 }
 
@@ -1537,6 +1571,7 @@ static int draw_in_pool(double *seconds, struct neu_renderer *r,
 	 * play excludes movable cargo from every long-term anchor besides LCDs.
 	 */
 	args[62] = bits(r->weapon.spatial_active ? 1.0F : 0.0F);
+	args[63] = bits((float)r->raster_width);
 	neu_practice_mark_fighters(args, frame->actors, frame->nr_actors);
 	/*
 	 * Bit 8: the camera player stands in a team view, and their body at the
@@ -1555,18 +1590,29 @@ static int draw_in_pool(double *seconds, struct neu_renderer *r,
 	if (!r->use_volume)
 		neu_viewmodel_capture_reflection(&r->weapon, &r->gpu, enc,
 						 r->weights, args);
+	/* Recall only runs after reconstruction. Reuse its output for the
+     * smaller world so switching resolution never allocates in play. */
+	const u32 full = history ? scene.spatial : r->light;
+	const u32 target = r->raster_width ? r->memory.output : full;
 	if (r->use_map) {
-		ret = encode_map(r, &passes, &enc, args,
-				 history ? scene.spatial : r->light, err);
+		ret = encode_map(r, &passes, &enc, args, target, err);
 		if (ret)
 			return ret;
 	} else {
 		neu_gpu_run(&r->gpu, enc,
 			    r->weapon.plain ? NEU_KERNEL_frontlinePlain :
 					      NEU_KERNEL_frontline,
-			    NEU_BUFFERS(r->light, r->weights), args,
+			    NEU_BUFFERS(target, r->weights), args,
 			    NEU_WORLD_ARGS, 128, neu_renderer_world_groups(r),
 			    1);
+	}
+	if (r->raster_width) {
+		const s32 w = r->raster_width;
+		neu_gpu_run(&r->gpu, enc, NEU_KERNEL_expandWorld,
+			    NEU_BUFFERS(full, r->map.tags, target,
+					r->map.raster_tags),
+			    NEU_ARGS(w, w * 9 / 16, r->use_map, 0), 128,
+			    neu_renderer_world_groups(r), 1);
 	}
 	if (history) {
 		ret = encode_history(r, &passes, &enc, &filter, err);
@@ -1896,6 +1942,37 @@ int neu_renderer_render_team_queued(double *seconds,
 	return draw(seconds, renderer, &frame, follow, err);
 }
 
+void neu_practice_fall(struct neu_round *round,
+		       struct neu_fighter_motion *poses)
+{
+	struct neu_arena shot;
+	neu_round_init(round);
+	for (u32 i = 1; i < NEU_FIGHTERS; i++)
+		round->players[i].alive = false;
+	round->open = true;
+	round->players[0].pose = (struct neu_pose){ -2700, -4950, 76000 };
+	round->players[0].pitch = -24000;
+	neu_arena_battle(&shot);
+	shot.players[0] = (struct neu_pose){ 0, -6650, 0 };
+	shot.players[1] = (struct neu_pose){ 0, -4300, 180000 };
+	shot.open = true;
+	neu_fighters_hit_solid(&poses[1], shot.players[1], &shot);
+	neu_fighters_settle(&poses[1], true);
+}
+
+int neu_renderer_warm_fall(struct neu_renderer *r, struct neu_err *err)
+{
+	struct neu_fighter_motion *poses __free(free) =
+		neu_zalloc(NEU_FIGHTERS * sizeof(*poses));
+	struct neu_round round;
+	const struct neu_team_view view = { .round = &round, .poses = poses };
+	neu_practice_fall(&round, poses);
+	int ret = neu_renderer_render_team_queued(NULL, r, &view, NULL, NULL,
+						  err);
+	neu_renderer_reset_scene(r);
+	return ret;
+}
+
 void neu_renderer_record_shots(struct neu_renderer *renderer,
 			       const struct neu_arena *game,
 			       const struct neu_fighter_motion *motion,
@@ -1935,6 +2012,7 @@ static int trace_patches(struct neu_bytes *out, struct neu_renderer *r,
 	struct neu_passes passes;
 	neu_compute_t enc;
 	s32 args[NEU_WORLD_ARGS];
+	s32 patches[NEU_PATCHES];
 	float room[NEU_PARAMS];
 	u32 x;
 	u32 y;
@@ -1955,7 +2033,7 @@ static int trace_patches(struct neu_bytes *out, struct neu_renderer *r,
 		if (x > NEU_TRAINED_WIDTH - NEU_PATCH ||
 		    y > NEU_TRAINED_HEIGHT - NEU_PATCH)
 			return neu_fail(err, -EIO, "Patch outside 720p world");
-		args[60 + i] = bits((float)(y * NEU_TRAINED_WIDTH + x));
+		patches[i] = bits((float)(y * NEU_TRAINED_WIDTH + x));
 	}
 	ret = neu_inspect_start(&passes, &r->inspector, &r->gpu, err);
 	if (ret)
@@ -1976,6 +2054,9 @@ static int trace_patches(struct neu_bytes *out, struct neu_renderer *r,
 	args[NEU_ARG_BANKS + 6] |= BIT(NEU_FIGHTERS - 1) - 1;
 	neu_gpu_run(&r->gpu, enc, NEU_KERNEL_volumeRender, field, 1, args,
 		    NEU_WORLD_ARGS, 128, neu_renderer_world_groups(r), 1);
+	/* The fourth patch shares the live raster width slot. Trace the
+	 * full world before supplying crop offsets to the teacher. */
+	memcpy(args + 60, patches, sizeof(patches));
 	neu_compute_texture(enc, 9, r->weapon.spatial.lost);
 	neu_gpu_run(&r->gpu, enc, NEU_KERNEL_frontCapture,
 		    NEU_BUFFERS(r->rgb, field[0], field[2], field[3], field[4],

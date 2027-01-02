@@ -123,6 +123,151 @@ NEU_TEST(screens_clear_ends_and_intersecting_walls)
 	CHECK(!on_screen(NEU_SOLID_OUTER, 0, 18000, 1510, 7050));
 }
 
+static void shatter(struct neu_damage *d, struct neu_impact hit)
+{
+	for (u32 i = 0; i < NEU_CASE_HITS; i++, hit.tick += 10)
+		neu_damage_apply(d, &hit);
+}
+
+NEU_TEST(case_fragment_breaks_lamp_then_clip_cracks_lcd)
+{
+	struct neu_impact hit = {
+		.at = { -8150, 1090, -8134 },
+		.eye = { -6000, 1500, -8134 },
+		.solid = 39,
+		.face = 1,
+		.tick = 1,
+	};
+	struct neu_damage live = {}, replay = {};
+	shatter(&live, hit);
+	shatter(&replay, hit);
+	CHECK_EQ(live.flying, BIT(5));
+	CHECK(!neu_damage_advance(&live, 56));
+	CHECK(neu_damage_advance(&live, 57));
+	CHECK(live.marks[0].lamp && live.marks[0].arc);
+	CHECK_EQ(live.n_clips, 1);
+	CHECK_EQ(live.n_wrecks, 0);
+	CHECK(!neu_damage_advance(&live, 83));
+	CHECK(neu_damage_advance(&live, 84));
+	CHECK_EQ(live.n_wrecks, 1);
+	CHECK_EQ(live.wrecks[0].hits, 1);
+	CHECK(neu_damage_advance(&replay, 1000));
+	CHECK(neu_damage_equal(&live, &replay));
+	CHECK(!neu_damage_advance(&live, 1000));
+
+	/* A lower kick reaches the display directly. */
+	hit.at[1] = 630;
+	live = (struct neu_damage){};
+	shatter(&live, hit);
+	CHECK(neu_damage_advance(&live, 57));
+	CHECK_EQ(live.n_wrecks, 1);
+	CHECK_EQ(live.n_clips, 0);
+	CHECK(live.marks[0].glass);
+}
+
+NEU_TEST(case_fragment_respects_gate_and_replays_before_later_shots)
+{
+	struct neu_impact hit = {
+		.at = { -1800, 400, -2300 },
+		.eye = { -3400, 1500, -4300 },
+		.solid = 2,
+		.face = 2,
+		.tick = 1,
+	};
+	struct neu_damage live = {}, replay = {};
+	shatter(&live, hit);
+	CHECK_EQ(live.flying, 0);
+	hit.raised = true;
+	live = (struct neu_damage){};
+	shatter(&live, hit);
+	CHECK_EQ(live.flying, 1);
+	const struct neu_impact end = live.flights[0];
+	CHECK_EQ(end.solid, 3);
+	CHECK(!neu_damage_advance(&live, end.tick - 1));
+	CHECK(neu_damage_advance(&live, end.tick));
+	CHECK_EQ(live.dents[1], 1);
+	struct neu_impact follow = end;
+	follow.tick++;
+	shatter(&replay, hit);
+	neu_damage_apply(&replay, &follow);
+	neu_damage_apply(&live, &follow);
+	CHECK_EQ(live.dents[1], 2);
+	CHECK(neu_damage_equal(&live, &replay));
+
+	/* If already weakened, the other frame collapses on contact. */
+	live = (struct neu_damage){};
+	for (u32 k = 0; k < NEU_CASE_HITS - 1; k++) {
+		follow.tick = k + 1;
+		neu_damage_apply(&live, &follow);
+	}
+	hit.tick = 5;
+	shatter(&live, hit);
+	CHECK_EQ(live.broken, 1);
+	CHECK(neu_damage_advance(&live, 1000));
+	CHECK_EQ(live.broken, 3);
+	CHECK_EQ(live.flying, 0);
+}
+
+NEU_TEST(cabinet_clip_lands_once_even_when_shots_are_replayed_together)
+{
+	const struct neu_impact lamp = {
+		.at = { -12050, 2640, -7050 },
+		.eye = { -10000, 1500, -7050 },
+		.solid = 13,
+		.face = 1,
+		.tick = 1,
+	};
+	struct neu_impact lcd = lamp, edge = lamp;
+	struct neu_damage replay = {};
+	struct neu_round r;
+	struct neu_bit screen;
+
+	lcd.at[1] = 1510;
+	lcd.tick = 28;
+	CHECK(neu_impact_lcd(&screen, &lcd));
+	neu_round_init(&r);
+	neu_round_step(&r, idle);
+	neu_damage_apply(&r.damage, &lamp);
+	CHECK(r.damage.splinters[0].clip);
+	CHECK_EQ(r.damage.n_clips, 1);
+	for (u32 i = 0; i < 26; i++)
+		neu_round_step(&r, idle);
+	CHECK_EQ(r.damage.n_wrecks, 0);
+	neu_round_step(&r, idle);
+	CHECK_EQ(r.damage.n_clips, 0);
+	CHECK_EQ(r.damage.n_wrecks, 1);
+	CHECK_EQ(r.damage.marks[0].tick, 28);
+	CHECK_EQ(r.damage.marks[0].at[1], 1647);
+	CHECK(r.damage.screens[screen.word] & screen.bit);
+	CHECK(!(r.damage.blackouts[screen.word] & screen.bit));
+	neu_damage_apply(&r.damage, &lcd);
+	CHECK(r.damage.blackouts[screen.word] & screen.bit);
+	neu_damage_apply(&replay, &lamp);
+	neu_damage_apply(&replay, &lcd);
+	CHECK(neu_damage_equal(&r.damage, &replay));
+	CHECK(!neu_damage_advance(&replay, 1000));
+
+	/* A direct hit while the clip is in flight cracks the glass first. */
+	replay = (struct neu_damage){};
+	neu_damage_apply(&replay, &lamp);
+	neu_damage_apply(&replay, &lamp);
+	CHECK_EQ(replay.n_clips, 1);
+	lcd.tick = 12;
+	neu_damage_apply(&replay, &lcd);
+	CHECK(neu_damage_advance(&replay, 80));
+	CHECK_EQ(replay.wrecks[0].hits, 2);
+	CHECK_EQ(replay.marks[0].tick, 28);
+	CHECK(replay.marks[0].arc);
+	CHECK_EQ(replay.broken, 0);
+
+	/* A clip over the jamb misses the glass. */
+	replay = (struct neu_damage){};
+	edge.at[2] += 366;
+	neu_damage_apply(&replay, &edge);
+	CHECK(replay.marks[0].lamp);
+	CHECK_EQ(replay.n_clips, 0);
+}
+
 NEU_TEST(lens_break_follows_shot_and_preserves_first_strike)
 {
 	const struct neu_impact a = shoot(-620, -19300, 0, 24600, 1);

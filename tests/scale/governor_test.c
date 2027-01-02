@@ -283,3 +283,22 @@ NEU_TEST(settles_under_a_noisy_load_without_oscillating)
 		check_settles((struct load){ 1.0F, per_megapixel_ms[i],
 					     0x9e3779b9U });
 }
+
+NEU_TEST(world_rasters_fit_every_tier_and_mirror_tile)
+{
+	struct neu_governor g;
+
+	for (u32 i = 0; i < NEU_TIERS; i++) {
+		const struct neu_extent top = neu_scale_worlds[i];
+		neu_governor_world(&g, top, BUDGET);
+		CHECK(neu_extent_equal(top, neu_governor_extent(&g)));
+		for (u32 j = 0; j < g.n_rungs; j++) {
+			struct neu_extent size = g.ladder[j];
+			CHECK_GE(size.width, 384);
+			CHECK_GE(size.width * 2, top.width);
+			CHECK_EQ(size.width * 9, size.height * 16);
+			CHECK_EQ(size.width % 16, 0);
+			CHECK_EQ(size.height % 8, 0);
+		}
+	}
+}

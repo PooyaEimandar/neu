@@ -1013,7 +1013,9 @@ NEU_TEST(frontline_team_kill_is_reported_separately_and_expires)
 	for (i = 1; i < until; i++)
 		player_session_tick(&s, (double)i * PLAYER_STEP);
 	CHECK_EQ(team->nr_feed, 0);
-	CHECK_EQ(down_ticks(team, 2), 120);
+	/* A solid body can keep moving beyond the two-second minimum. */
+	CHECK_GE(down_ticks(team, 2), 120);
+	CHECK(neu_ragdoll_asleep(&team->poses[2].fall.ragdoll));
 	player_session_reset(&s);
 	for (i = 0; i < NEU_FIGHTERS; i++)
 		CHECK_EQ(down_ticks(team, (u32)i), -1);

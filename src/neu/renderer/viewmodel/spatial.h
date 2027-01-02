@@ -32,6 +32,7 @@ struct neu_spatial {
 	neu_texture_t fixtures;
 	u32 lamps[NEU_WALL_WORDS + 1];
 	u32 cases;
+	u32 peeled[NEU_CASES];
 	bool unsure;
 };
 

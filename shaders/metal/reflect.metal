@@ -41,13 +41,13 @@ inline float3 floorBend(float3 x,float3 dir,float distance,texture2d<float> map)
 // The floor's reflection at full resolution from volumeMirror's half-width
 // grid: bilinear over the blocks with floor in them. A floor pixel's own
 // block always has floor, so the weights never all vanish.
-inline half3 mirrorAt(device const half4 *mirror,uint pixel) {
+inline half3 mirrorAt(device const half4 *mirror,uint pixel,uint2 raster) {
     float2 u=float2(pixel%NEU_WORLD_W,pixel/NEU_WORLD_W)*.5f-.25f;
     int2 a=int2(floor(u));
     half2 f=half2(u-float2(a));
     half4 sum=0;
     for(int k=0;k<4;k++){
-        int2 q=clamp(a+int2(k%2,k/2),int2(0),int2(NEU_WORLD_W2-1,NEU_WORLD_H2-1));
+        int2 q=clamp(a+int2(k%2,k/2),int2(0),int2(raster/2)-1);
         half4 s=mirror[q.y*NEU_WORLD_W2+q.x];
         half w=(k%2?f.x:1.h-f.x)*(k/2?f.y:1.h-f.y)*half(s.w>0.h);
         sum+=half4(s.rgb*w,w);

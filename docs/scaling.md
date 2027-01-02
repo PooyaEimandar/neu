@@ -121,14 +121,16 @@ Generated frames are far below real frames (32.8 dB), and meshes have no motion 
 
 ## Player flags
 
-- `--tier minimum|low|medium|high` loads that tier. The default is High.
-- `--upscaler bilinear|platform|learned` overrides the upscaler at every tier. Without its weights, `learned` falls back to the platform's with a message.
-- `--governor` moves between tiers by GPU time. The next renderer is loaded and prepared on a worker thread, and the frame loop swaps it in between frames. While a load is in flight the governor ignores frame times, since they come from the old renderer sharing the machine with the load; it starts a fresh window on the new renderer. It decides every 16 frames:
-  - more than half of them over the budget: down at once, as far as needed;
-  - only a few over it: down one tier after three such windows in a row, since one is usually other work on the machine;
-  - four windows in a row that would also fit the next tier up: up one tier.
+Metal, Vulkan, WebGPU and WebGL2 adapt the world resolution during capped matches. The selected tier sets the upper limit. For example, Low can step from 640 × 360 to 512 × 288 and 384 × 216. The smallest step is at least half the selected width and at least 384 pixels wide. The renderer reconstructs the world at the selected size and resets history on each change. The texture assets, mip chains, weapon and HUD keep their original resolution. Fine detail in the world can look softer while the smaller image is active.
 
-  Frames drawn with the layer inspector open do not count, and a pause or a change of mode starts a fresh window.
-- `--frame-budget <ms>` sets the governor's budget. The default is 0.8 of a 60 Hz frame.
+- `--tier minimum|low|medium|high` selects the tier. Mobile browsers start on Low. Other players default to High.
+- `--upscaler bilinear|platform|learned` overrides the tier’s upscaler. Without weights, `learned` falls back to the platform upscaler with a message.
+- `--frame-budget <ms>` sets the GPU target at 60 FPS. The default is 12.5 ms, leaving about 4.2 ms of the refresh interval for other work. Adaptive world rendering doubles this budget at 30 FPS.
+- `--fixed-resolution` pins the world to the selected tier. Use it for pixel comparisons.
+- `--governor` opts into switching whole tiers on a worker thread where supported. It replaces adaptive world rendering and cannot be combined with `--fixed-resolution`. The player ignores samples during the load and starts a fresh window when the new renderer takes over.
+
+The controller evaluates 16 samples at a time. A window with a median above budget can drop several steps. Repeated smaller overruns cost one step after three windows. Four consecutive windows with enough predicted headroom restore one step. Pausing, opening the layer inspector or changing mode resets the live world samples. Uncapped play uses the selected resolution.
+
+Without GPU timestamps, the player counts intervals longer than 1.5 refresh periods and tries a higher resolution after five seconds of steady play. Pending WebGL2 queries and disjoint samples are skipped.
 
 `neu_bench frame.<mode>@high`, `@medium`, `@low` and `@minimum` measure the tiers. A further `:bilinear`, `:platform` or `:learned` picks the upscaler. `:world` draws only the world small, upscaled by MetalFX, and all meshes at 1080p, at any tier.

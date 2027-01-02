@@ -19,7 +19,8 @@
 NEU_TEST(a_misspelled_option_is_not_taken_for_the_default)
 {
 	CHECK_STREQ(UNKNOWN("NeuPlayer", "--neural-radiance", "--join",
-			    "127.0.0.1", "--tier", "low", "--blue"),
+			    "127.0.0.1", "--tier", "low", "--fixed-resolution",
+			    "--blue"),
 		    "");
 	CHECK_STREQ(UNKNOWN("NeuPlayer", "--host", "--teir", "low"), "--teir");
 	/* The value goes in the next argument. */

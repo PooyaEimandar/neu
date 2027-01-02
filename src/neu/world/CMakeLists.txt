@@ -14,4 +14,4 @@ neu_module(world
     arena/elimination/policy.c
     arena/patrol.c
 )
-neu_embed_models(neu_world fracture_v2.neuf)
+neu_embed_models(neu_world fracture_v3.neuf)

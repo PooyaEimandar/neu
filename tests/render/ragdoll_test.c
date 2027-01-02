@@ -242,8 +242,7 @@ NEU_TEST(the_boxes_lie_within_the_plates)
 	u32 k;
 
 	CHECK_OK(neu_fighters_prepare_armor(&err), &err);
-	/* The rifle has no plates. */
-	for (i = 0; i < NEU_RAGDOLL_RIFLE; i++) {
+	for (i = 0; i < NEU_RAGDOLL_PIECES; i++) {
 		plates = &neu_fighters_armor()->parts[i];
 		shape = &neu_ragdoll_shapes[i];
 		neu_vec3_store(center, shape->middle);

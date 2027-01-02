@@ -44,10 +44,10 @@ static constexpr float OVERHEAD_REACH = 5.5F;
 static constexpr float BANK_REACH_X = 7.7F;
 static constexpr float BANK_REACH_Z = 9.2F;
 /*
- * Cover affects bounce within 1.5 m. Allow another half metre for the
+ * Cover affects bounce within 3 m. Allow another half metre for the
  * offset probe, its trilinear footprint and the decoder's neighbourhood.
  */
-static constexpr float CASE_MARGIN = 2.0F;
+static constexpr float CASE_MARGIN = 3.5F;
 /* A panel housing spans 0.72 x 0.66 m around its column at 1.51 m. */
 static constexpr float PANEL_MARGIN = 0.5F;
 static constexpr float FACE_MARGIN = 0.5F;
@@ -208,6 +208,7 @@ void neu_recall_scene_init(struct neu_recall_scene *scene,
 	 * Spatial uses live-only tags on cases and panels. Depth and the eroded
 	 * surface mask reject newly exposed pixels.
 	 */
+	memcpy(scene->peeled, damage->peeled, sizeof(scene->peeled));
 	if (!spatial) {
 		memcpy(scene->case_wear, damage->case_wear,
 		       sizeof(scene->case_wear));
@@ -233,6 +234,7 @@ static bool recall_scene_equal(const struct neu_recall_scene *a,
 	    memcmp(a->screens, b->screens, sizeof(a->screens)) ||
 	    memcmp(a->blackouts, b->blackouts, sizeof(a->blackouts)) ||
 	    memcmp(a->lamps, b->lamps, sizeof(a->lamps)) ||
+	    memcmp(a->peeled, b->peeled, sizeof(a->peeled)) ||
 	    memcmp(a->case_wear, b->case_wear, sizeof(a->case_wear)) ||
 	    memcmp(a->openings, b->openings, sizeof(a->openings)) ||
 	    memcmp(a->lenses, b->lenses, sizeof(a->lenses)))
@@ -635,7 +637,8 @@ static bool touch_cases(struct sweep *sweep, const struct neu_recall_scene *a,
 		strips = a->lamps[w] != 0 || b->lamps[w] != 0;
 	changed = a->cargo ^ b->cargo;
 	for (w = 0; w < NEU_CASES; w++)
-		if (a->case_wear[w] != b->case_wear[w])
+		if (a->case_wear[w] != b->case_wear[w] ||
+		    a->peeled[w] != b->peeled[w])
 			changed |= BIT(w);
 	for (; changed != 0; changed &= changed - 1) {
 		if (!neu_region_case(&region, __ffs(changed), strips))

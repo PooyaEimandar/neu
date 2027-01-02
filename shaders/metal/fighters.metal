@@ -96,6 +96,28 @@ inline void kilnSkin(VMVertex src,constant float4 *p,thread float3 &v,thread flo
     // Curve the outer shield in head space before animating the rig.
     if(src.finish.x==7)n=normalize(n+float3(v.x*2.7f,(v.y-1.76f)*2.45f,0));
     if(p[10].z<0){
+        // The scars live in bind space. Take the deepest displaced
+        // surface where craters overlap, keeping repeated hits bounded.
+        float best=0.f;
+        float3 offset=0,gradient=0;
+        for(int j=0;j<4;j++){
+            float4 at=j==0?p[13]:p[62+j];
+            if(at.w!=float(joint))continue;
+            float4 dent=p[66+j];
+            float3 delta=v-at.xyz;
+            float w=max(0.f,1.f-dot(delta,delta)*dent.w);
+            float3 shift=dent.xyz*(w*w*w);
+            float depth2=dot(shift,shift);
+            if(depth2>best){
+                best=depth2;
+                offset=shift;
+                gradient=delta*(6.f*w*w*dent.w*dot(dent.xyz,n));
+            }
+        }
+        if(best>0.f){
+            v-=offset;
+            n=normalize(n-gradient);
+        }
         // The CPU solver emits the same rigid transforms for all three passes.
         constant float4 *m=p+15+joint*3;
         float4 q=float4(v,1);

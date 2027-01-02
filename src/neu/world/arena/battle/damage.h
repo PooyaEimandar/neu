@@ -220,6 +220,9 @@ static inline bool neu_wreck_equal(const struct neu_wreck *a,
  * bullet paths after their ordinary steel impact decals expire. */
 enum { NEU_TURBINES = 2, NEU_ROTOR_HITS = 2 };
 struct neu_rotor {
+	/* Four bits per blade, in rotor space. */
+	u64 wear;
+	u8 blade[NEU_ROTOR_HITS];
 	u32 tick[NEU_ROTOR_HITS];
 	s16 z[NEU_ROTOR_HITS];
 	s16 y[NEU_ROTOR_HITS];
@@ -232,7 +235,19 @@ struct neu_release {
 	u8 energy[NEU_FRACTURE_NODES];
 	/* Newly opened diffuser sections, or the nearest LCD cell. */
 	u8 section;
+	/* The second fragment falls against the screen below this lamp. */
+	bool clip;
 };
+
+/* The second and third impacts can each free one of 24 outer plates.
+ * Store its launch separately from the final break and recycled decals. */
+struct neu_plate {
+	u32 tick;
+	u8 piece; /* one-based, zero while attached */
+	u8 energy;
+};
+
+float neu_rotor_phase(u32 index, u64 tick);
 
 /* {} is an undamaged map. */
 struct neu_damage {
@@ -243,10 +258,15 @@ struct neu_damage {
 	/* Cosmetic state, derived locally from the same ordered impacts.
 	 * Gameplay still uses only the hit counts and circuit masks. */
 	u32 case_wear[NEU_CASES];
+	u32 peeled[NEU_CASES];
+	struct neu_plate plates[NEU_CASES][NEU_CASE_HITS - 2];
 	u32 lens_wear[NEU_LENS_BYTES];
 	u8 openings[NEU_LENS_BYTES];
 	struct neu_release panels[NEU_CASES];
 	struct neu_release splinters[NEU_MARKS];
+	/* One possible falling clip per display, in landing order. */
+	u8 n_clips;
+	struct neu_impact clips[NEU_MONITORS];
 	struct neu_rotor rotors[NEU_TURBINES];
 	/* The monitors hit so far, in the order they were first hit. */
 	u8 n_wrecks;
@@ -258,10 +278,14 @@ struct neu_damage {
 	/* neu_lens.offset of each broken lens, by neu_fixture_lens_base(). */
 	u8 lenses[NEU_LENS_BYTES];
 	/*
-	 * The final contact drives the case fragments after decals are
-	 * recycled.
+	 * Keep the latest contact for debris after decals are recycled.
+	 * Plates retain their own launch times and forces.
 	 */
 	struct neu_impact breaks[NEU_CASES];
+	/* One heavy fragment per collapsed frame. Retain its endpoint for
+	 * rendering, even when the resulting mark has been recycled. */
+	struct neu_impact flights[NEU_CASES];
+	u8 flying;
 	struct neu_impact marks[NEU_MARKS];
 	struct neu_wreck wrecks[NEU_MONITORS];
 };
@@ -275,6 +299,8 @@ bool neu_damage_equal(const struct neu_damage *a, const struct neu_damage *b);
  * come from another machine.
  */
 void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit);
+/* Resolve airborne debris even on ticks with no shots. */
+bool neu_damage_advance(struct neu_damage *damage, u64 tick);
 
 /* The first surface on a ray. */
 struct neu_trace {

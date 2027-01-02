@@ -226,6 +226,7 @@ static bool damage_scalars_equal(const struct neu_damage *a,
 	return a->broken == b->broken && a->n_wrecks == b->n_wrecks &&
 	       memcmp(a->dents, b->dents, sizeof(a->dents)) == 0 &&
 	       memcmp(a->case_wear, b->case_wear, sizeof(a->case_wear)) == 0 &&
+	       memcmp(a->peeled, b->peeled, sizeof(a->peeled)) == 0 &&
 	       memcmp(a->lens_wear, b->lens_wear, sizeof(a->lens_wear)) == 0 &&
 	       memcmp(a->openings, b->openings, sizeof(a->openings)) == 0 &&
 	       memcmp(a->panels, b->panels, sizeof(a->panels)) == 0 &&
@@ -240,20 +241,34 @@ bool neu_damage_equal(const struct neu_damage *a, const struct neu_damage *b)
 {
 	u32 i;
 
-	if (!damage_scalars_equal(a, b))
+	if (!damage_scalars_equal(a, b) || a->n_clips != b->n_clips ||
+	    a->flying != b->flying)
 		return false;
+	for (i = 0; i < a->n_clips; i++)
+		if (!neu_impact_equal(&a->clips[i], &b->clips[i]))
+			return false;
 	for (i = 0; i < NEU_TURBINES; i++) {
 		const struct neu_rotor *x = &a->rotors[i];
 		const struct neu_rotor *y = &b->rotors[i];
 
-		if (x->hits != y->hits || x->stalled != y->stalled ||
+		if (x->wear != y->wear ||
+		    memcmp(x->blade, y->blade, sizeof(x->blade)) ||
+		    x->hits != y->hits || x->stalled != y->stalled ||
 		    memcmp(x->tick, y->tick, sizeof(x->tick)) ||
 		    memcmp(x->z, y->z, sizeof(x->z)) ||
 		    memcmp(x->y, y->y, sizeof(x->y)))
 			return false;
 	}
 	for (i = 0; i < NEU_CASES; i++) {
-		if (!neu_impact_equal(&a->breaks[i], &b->breaks[i]))
+		for (u32 j = 0; j < NEU_CASE_HITS - 2; j++) {
+			const struct neu_plate *x = &a->plates[i][j],
+					       *y = &b->plates[i][j];
+			if (x->piece != y->piece || x->energy != y->energy ||
+			    x->tick != y->tick)
+				return false;
+		}
+		if (!neu_impact_equal(&a->breaks[i], &b->breaks[i]) ||
+		    !neu_impact_equal(&a->flights[i], &b->flights[i]))
 			return false;
 	}
 	for (i = 0; i < NEU_MARKS; i++) {
@@ -267,18 +282,12 @@ bool neu_damage_equal(const struct neu_damage *a, const struct neu_damage *b)
 	return true;
 }
 
-/* Inference runs once at impact. The graph sees the prior wear, including
- * neighbours. Quantise after accumulating, never heal a damaged bond. */
-static void flex(struct neu_release *out, u32 *wear, enum neu_structure shape,
-		 const struct neu_impact *hit,
-		 float impulse[NEU_FRACTURE_NODES])
+static float incidence(const struct neu_impact *hit)
 {
 	float normal[3];
 	float length2 = 0.0F;
 	float along = 0.0F;
-	float response[NEU_FRACTURE_NODES];
-	float force;
-	u32 next = 0;
+
 	u32 i;
 
 	neu_impact_normal(normal, hit);
@@ -287,8 +296,20 @@ static void flex(struct neu_release *out, u32 *wear, enum neu_structure shape,
 		length2 += d * d;
 		along += d * normal[i];
 	}
-	force = 0.45F +
-		0.55F * clamp(along / sqrtf(fmaxf(length2, 1.0F)), 0.0F, 1.0F);
+	return 0.45F +
+	       0.55F * clamp(along / sqrtf(fmaxf(length2, 1.0F)), 0.0F, 1.0F);
+}
+
+/* Inference runs once at impact. The graph sees the prior wear, including
+ * neighbours. Quantise after accumulating, never heal a damaged bond. */
+static void flex(struct neu_release *out, u32 *wear, enum neu_structure shape,
+		 const struct neu_impact *hit,
+		 float impulse[NEU_FRACTURE_NODES])
+{
+	float response[NEU_FRACTURE_NODES];
+	const float force = incidence(hit);
+	u32 next = 0;
+	u32 i;
 	for (i = 0; i < NEU_FRACTURE_NODES; i++)
 		impulse[i] *= force;
 	neu_fracture_predict(response, impulse, shape, *wear);
@@ -301,6 +322,31 @@ static void flex(struct neu_release *out, u32 *wear, enum neu_structure shape,
 		out->energy[i] = (u8)roundf(255.0F * response[i]);
 	}
 	*wear = next;
+}
+
+/* The retaining clip slides down the cabinet face. At 60 Hz it falls
+ * 993 mm in 27 ticks. Only schedule an actual intersection with glass,
+ * including the cut-outs for the return walls and the cabinet jambs. */
+static bool drop_clip(struct neu_damage *damage, const struct neu_impact *lamp)
+{
+	const u32 axis = lamp->face < 2 ? 0 : 2;
+	struct neu_impact clip = *lamp;
+	struct neu_bit screen;
+
+	if (lamp->face >= 4 || lamp->tick > UINT32_MAX - 27 ||
+	    damage->n_clips >= NEU_MONITORS)
+		return false;
+	clip.at[1] -= 993;
+	if (!neu_impact_lcd(&screen, &clip))
+		return false;
+	clip.tick += 27;
+	/* The last short segment sets the impact direction without a tracer. */
+	memcpy(clip.eye, clip.at, sizeof(clip.at));
+	clip.eye[1] += 180;
+	clip.eye[axis] += lamp->face & 1 ? 20 : -20;
+	clip.lamp = clip.arc = clip.shattered = false;
+	damage->clips[damage->n_clips++] = clip;
+	return true;
 }
 
 static void break_lamp(struct neu_damage *damage, struct neu_impact *hit,
@@ -318,6 +364,7 @@ static void break_lamp(struct neu_damage *damage, struct neu_impact *hit,
 	hit->lamp = true;
 	hit->shattered = *slot == 0;
 	hit->arc = hit->shattered && (*lamps & lens->bit) == 0;
+	release->clip = hit->shattered && drop_clip(damage, hit);
 	if (hit->shattered)
 		*slot = lens->offset;
 	*lamps |= lens->bit;
@@ -467,6 +514,102 @@ static void dent_wall(struct neu_damage *damage, struct neu_impact *hit)
 		cut_supply(damage, hit);
 }
 
+/* Interpolate corner strain and fatigue at each of the outer clips.
+ * A hit can peel only a plate on the struck face. The liner remains solid
+ * until the frame fails. Numbering matches debrisVertex. */
+static void peel(struct neu_damage *d, u32 i, const struct neu_impact *hit,
+		 float x, float z)
+{
+	const bool top = hit->face == NEU_FACE_UP;
+	const bool side = hit->face < 2;
+	const u32 count = top ? 8 : side ? 3 : 5;
+	const u32 start = top ? 0 : 8 + (hit->face & 1) * 8 + (side ? 5 : 0);
+	struct neu_plate *plate = &d->plates[i][d->dents[i] - 2];
+	float best = 0.21F;
+	u32 j, k;
+
+	for (j = 0; j < count; j++) {
+		const float along = ((float)j + .5F) / (float)count;
+		const float edge = (float)(hit->face & 1);
+		const float u = top  ? ((float)(j % 4) + .5F) * .25F :
+				side ? edge :
+				       along;
+		const float v = top  ? ((float)(j / 4) + .5F) * .5F :
+				side ? along :
+				       edge;
+		const float distance = fabsf(x - u) + fabsf(z - v);
+		float load = 0, fatigue = 0;
+		if (d->peeled[i] & BIT(start + j))
+			continue;
+		for (k = top ? 4 : 0; k < 8; k++) {
+			const float w = (k & 1 ? u : 1 - u) *
+					(k & 2 ? v : 1 - v) * (top ? 1.F : .5F);
+			load += w * (float)d->panels[i].energy[k] / 255.F;
+			fatigue += w *
+				   (float)((d->case_wear[i] >> (4 * k)) & 15U) /
+				   15.F;
+		}
+		const float score = load + .75F * fatigue - .72F * distance;
+		if (score > best) {
+			best = score;
+			plate->tick = hit->tick;
+			plate->piece = (u8)(start + j + 1);
+			plate->energy = (u8)roundf(load * 255.F);
+		}
+	}
+	if (plate->piece)
+		d->peeled[i] |= BIT(plate->piece - 1);
+}
+
+/* Only the heavy fastener has enough momentum to damage another
+ * fitting. Sweep its arc against the launch layout once, in mm at 60 Hz.
+ * The strike height sets the upward kick. The GNN shapes the fracture on
+ * both ends, but floating-point predictions never decide collision or cover. */
+static void fling(struct neu_damage *d, u32 index, const struct neu_impact *hit)
+{
+	const s32 x = hit->at[0], y = hit->at[1], z = hit->at[2];
+	const s32 dx = x - hit->eye[0], dz = z - hit->eye[2];
+	const double length = sqrt((double)dx * dx + (double)dz * dz);
+	const struct neu_box box = neu_battle_blocks[hit->solid];
+	if (length == 0 || hit->tick > UINT32_MAX - 52 || x < box.x0 ||
+	    x > box.x1 || z < box.z0 || z > box.z1 || y < 0 ||
+	    y > neu_battle_top(hit->solid))
+		return;
+
+	const s32 vx = (s32)round(150 * dx / length);
+	const s32 vz = (s32)round(150 * dz / length);
+	const s32 vy = 35 + (55 * y + 500) / 1000;
+	const double step = sqrt((double)vx * vx + (double)vz * vz);
+	const double dir[] = { vx / step, vz / step };
+	struct neu_pose p = { .x = x, .z = z };
+	s32 height = y;
+
+	/* Beyond 7.8 m the shard no longer deals damage. */
+	for (s32 n = 1; n <= 52; n++) {
+		const s32 next = y + n * vy - (9810 * n * n + 3600) / 7200;
+		struct neu_trace trace;
+		neu_damage_trace_from(&trace, p, height, dir,
+				      (next - height) / step, hit->raised,
+				      d->broken, (u64)hit->tick + (u32)n);
+		if (trace.travel <= step + 1e-6) {
+			const struct neu_impact *end = &trace.impact;
+			struct neu_bit bit;
+			if (neu_damage_case_bit(end->solid) ||
+			    neu_impact_lamp_bit(&bit, end) ||
+			    neu_impact_lcd(&bit, end)) {
+				d->flights[index] = *end;
+				d->flying |= (u8)BIT(index);
+			}
+			return;
+		}
+		if (next <= 0)
+			return;
+		p.x += vx;
+		p.z += vz;
+		height = next;
+	}
+}
+
 /* A hit on a case. False when it was gone already. */
 static bool dent_case(struct neu_damage *damage, struct neu_impact *hit)
 {
@@ -490,10 +633,16 @@ static bool dent_case(struct neu_damage *damage, struct neu_impact *hit)
 	flex(&damage->panels[i], &damage->case_wear[i], NEU_FRAME_CASE, hit,
 	     impulse);
 	damage->dents[i]++;
+	if (damage->dents[i] > 1 && damage->dents[i] < NEU_CASE_HITS &&
+	    hit->face <= NEU_FACE_UP)
+		peel(damage, i, hit, x, z);
+	if (damage->peeled[i])
+		damage->breaks[i] = *hit;
 	if (damage->dents[i] == NEU_CASE_HITS) {
 		damage->broken |= (u8)BIT(i);
 		hit->shattered = true;
 		damage->breaks[i] = *hit;
+		fling(damage, i, hit);
 	}
 	return true;
 }
@@ -516,7 +665,58 @@ bool neu_impact_rotor(const struct neu_impact *hit)
 	return z * z + y * y <= 636 * 636;
 }
 
-static void strike_rotor(struct neu_damage *damage, struct neu_impact *hit)
+float neu_rotor_phase(u32 index, u64 tick)
+{
+	return (index ? 0.F : -.31F) +
+	       (float)(tick % 300) * (index ? .15F : .18F);
+}
+
+/* Rotate the contact into blade space at impact. Hub hits load all nine
+ * roots. Other hits share load across the nearest pair of swept vanes. */
+static void bend_rotor(struct neu_rotor *r, const struct neu_impact *hit,
+		       struct neu_release *release, u32 index)
+{
+	const float z = (float)rotor_offset(hit) / 912.F;
+	const float y = (float)(hit->at[1] - 1000) / 912.F;
+	const float distance = sqrtf(z * z + y * y);
+	const float radius = distance / .698F;
+	const float span = clamp((distance - .15F) / .526F, 0.F, 1.F);
+	/* Same swept chord as turbineRotor, using deterministic roots. */
+	const float bend =
+		span * sqrtf(span) * .6F + span * sqrtf(sqrtf(span)) * .4F;
+	const float phase =
+		(float)neu_angle_of((double)y, (double)z) / 40000.F -
+		.55F * bend * (9.F / NEU_TAU_F) -
+		neu_rotor_phase(index, hit->tick);
+	const s32 base = (s32)floorf(phase);
+	const float frac = phase - floorf(phase);
+	const float force = incidence(hit);
+	float impulse[NEU_BLADES] = {}, response[NEU_BLADES];
+	const u32 blade = (u32)rem_euclid_s32((s32)roundf(phase), NEU_BLADES);
+	u32 j;
+
+	r->blade[r->hits] = (u8)blade;
+	if (radius < .24F) {
+		for (j = 0; j < NEU_BLADES; j++)
+			impulse[j] = .38F * force;
+	} else {
+		const float load = (.6F + .4F * radius) * force;
+		impulse[rem_euclid_s32(base, NEU_BLADES)] = (1 - frac) * load;
+		impulse[rem_euclid_s32(base + 1, NEU_BLADES)] = frac * load;
+	}
+	neu_fracture_predict(response, impulse, NEU_FRAME_ROTOR, r->wear);
+	for (j = 0; j < NEU_BLADES; j++) {
+		const u32 old = (u32)(r->wear >> (4 * j)) & 15U;
+		const u64 add =
+			(u64)roundf((float)(15 - old) * response[j] * .68F);
+		r->wear += add << (4 * j);
+	}
+	/* The vane and wire spray retain the load at their own strike. */
+	release->energy[0] = (u8)roundf(response[blade] * 255.F);
+}
+
+static void strike_rotor(struct neu_damage *damage, struct neu_impact *hit,
+			 struct neu_release *release)
 {
 	const u32 index = hit->at[2] > 0;
 	const s32 z = rotor_offset(hit);
@@ -525,6 +725,7 @@ static void strike_rotor(struct neu_damage *damage, struct neu_impact *hit)
 
 	if (rotor->stalled)
 		return;
+	bend_rotor(rotor, hit, release, index);
 	rotor->tick[rotor->hits] = hit->tick;
 	rotor->z[rotor->hits] = (s16)z;
 	rotor->y[rotor->hits] = (s16)y;
@@ -535,7 +736,8 @@ static void strike_rotor(struct neu_damage *damage, struct neu_impact *hit)
 	hit->arc = rotor->stalled;
 }
 
-void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
+static void apply_contact(struct neu_damage *damage,
+			  const struct neu_impact *hit)
 {
 	struct neu_impact mark = *hit;
 	struct neu_release release = {};
@@ -561,7 +763,7 @@ void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
 	} else if (neu_impact_lcd(&screen, &mark)) {
 		break_screen(damage, &mark, screen, &release);
 	} else if (neu_impact_rotor(&mark)) {
-		strike_rotor(damage, &mark);
+		strike_rotor(damage, &mark, &release);
 	} else if (mark.face < 4 && mark.solid <= NEU_SOLID_OUTER) {
 		dent_wall(damage, &mark);
 	}
@@ -571,6 +773,50 @@ void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
 	memmove(&damage->splinters[1], &damage->splinters[0],
 		(NEU_MARKS - 1) * sizeof(damage->splinters[0]));
 	damage->splinters[0] = release;
+}
+
+bool neu_damage_advance(struct neu_damage *damage, u64 tick)
+{
+	bool changed = false;
+
+	/* A landing can launch another fragment. Merge by tick, clips
+	 * first on ties, then case index. Each source can fire only once. */
+	while (damage->n_clips || damage->flying) {
+		const struct neu_impact *first =
+			damage->n_clips ? damage->clips : NULL;
+		u32 index = NEU_CASES;
+		for (u32 bits = damage->flying; bits; bits &= bits - 1) {
+			const u32 i = __ffs(bits);
+			const struct neu_impact *flight = &damage->flights[i];
+			if (!first || flight->tick < first->tick) {
+				first = flight;
+				index = i;
+			}
+		}
+		if (!first || first->tick > tick)
+			break;
+		const struct neu_impact hit = *first;
+		if (index == NEU_CASES) {
+			damage->n_clips--;
+			memmove(damage->clips, damage->clips + 1,
+				damage->n_clips * sizeof(damage->clips[0]));
+		} else {
+			damage->flying &= (u8)~BIT(index);
+			if (neu_damage_case_bit(hit.solid) & damage->broken)
+				continue;
+		}
+		apply_contact(damage, &hit);
+		changed = true;
+	}
+	return changed;
+}
+
+void neu_damage_apply(struct neu_damage *damage, const struct neu_impact *hit)
+{
+	/* Replaying a backlog must resolve the same contacts before the
+	 * same bullets as the live, tick-by-tick simulation. */
+	neu_damage_advance(damage, hit->tick);
+	apply_contact(damage, hit);
 }
 
 /*
@@ -1291,7 +1537,7 @@ static void record(struct neu_trace *out, const struct line *l,
 		.tick = (u32)tick,
 		.face = best.face,
 		.solid = best.solid,
-		.raised = best.solid == (open ? NEU_SOLID_GATE :
+		.raised = neu_damage_case_bit(best.solid) ? open : best.solid == (open ? NEU_SOLID_GATE :
 						NEU_SOLID_GATE + 1),
 	};
 }
